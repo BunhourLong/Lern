@@ -1,6 +1,8 @@
 import type { RideHistoryItem, RideHistoryPage } from '@lern/contracts';
 import { act, fireEvent, render, screen } from '@testing-library/react-native';
 import { RefreshControl, useColorScheme } from 'react-native';
+import { touch } from '@theme';
+import { InteractionContext } from '../../hooks/use-interaction';
 import { LanguageContext } from '../../i18n';
 import { ApiError } from '../../services/api.service';
 import RideHistoryContainer from './RideHistoryContainer';
@@ -92,16 +94,75 @@ test('shows first-page loading and then finished rides in API order', async () =
   ]);
 });
 
-test('reads all four row fields as one accessible item without a button role', async () => {
+test('opens a completed ride from its single accessible row button', async () => {
+  const onOpen = jest.fn();
   await render(
-    <RideHistoryContainer as="rider" loadPage={async () => first} />,
+    <RideHistoryContainer
+      as="rider"
+      loadPage={async () => first}
+      onOpen={onOpen}
+    />,
   );
 
   const label = '21 November 2026, 00:00, Completed, Remork, 12,000 ៛';
   const rows = screen.getAllByLabelText(label);
   expect(rows).toHaveLength(1);
-  expect(rows[0]).toHaveProp('accessible', true);
+  const row = screen.getByRole('button', { name: label });
+  expect(row).toHaveProp('accessibilityHint', 'Opens the receipt');
+  await fireEvent.press(row);
+  expect(onOpen).toHaveBeenCalledTimes(1);
+  expect(onOpen).toHaveBeenCalledWith(completed.id);
+});
+
+test('gives the completed ride button the minimum touch height', async () => {
+  await render(
+    <RideHistoryContainer
+      as="rider"
+      loadPage={async () => first}
+      onOpen={jest.fn()}
+    />,
+  );
+
+  expect(screen.getByRole('button', { name: /Completed, Remork/ })).toHaveStyle({
+    minHeight: touch.min,
+  });
+});
+
+test('ignores a completed ride press when interaction is blocked', async () => {
+  const onOpen = jest.fn();
+  await render(
+    <InteractionContext.Provider value={() => false}>
+      <RideHistoryContainer
+        as="rider"
+        loadPage={async () => first}
+        onOpen={onOpen}
+      />
+    </InteractionContext.Provider>,
+  );
+
+  await fireEvent.press(screen.getByRole('button', { name: /Completed, Remork/ }));
+  expect(onOpen).not.toHaveBeenCalled();
+});
+
+test.each([
+  '20 November 2026, 23:59, Cancelled, Motorbike, 12,000 ៛',
+  '20 November 2026, 23:59, No driver found, Bajaj, 12,000 ៛',
+])('keeps the row for %s non-pressable', async label => {
+  const onOpen = jest.fn();
+  await render(
+    <RideHistoryContainer
+      as="rider"
+      loadPage={async () => last}
+      onOpen={onOpen}
+    />,
+  );
+
+  const row = screen.getByLabelText(label);
+  expect(row).toHaveProp('accessible', true);
+  expect(row.props.onPress).toBeUndefined();
   expect(screen.queryByRole('button', { name: label })).toBeNull();
+  await fireEvent.press(row);
+  expect(onOpen).not.toHaveBeenCalled();
 });
 
 test('renders Khmer history in dark mode and can load the driver side', async () => {

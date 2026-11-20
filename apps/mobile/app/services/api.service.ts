@@ -22,6 +22,8 @@ import {
   offerSchema,
   type Quote,
   quoteSchema,
+  type Receipt,
+  receiptSchema,
   type Ride,
   type RideHistoryPage,
   type RideHistoryQuery,
@@ -208,6 +210,8 @@ export function createApi(deps: ApiDeps) {
       send('GET', '/me/active-ride', activeRidesSchema),
     ride: (rideId: string): Promise<Ride> =>
       send('GET', `/rides/${encodeURIComponent(rideId)}`, rideSchema),
+    receipt: (rideId: string): Promise<Receipt> =>
+      send('GET', `/rides/${encodeURIComponent(rideId)}/receipt`, receiptSchema),
     rideHistory: (
       as: RideHistoryQuery['as'],
       cursor?: string,

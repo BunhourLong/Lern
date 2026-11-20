@@ -1,6 +1,7 @@
 import {
   IDEMPOTENCY_KEY_HEADER,
   idempotencyKeySchema,
+  type Receipt,
   type Ride,
 } from '@lern/contracts';
 import { ApiError, createApi } from './api.service';
@@ -171,6 +172,44 @@ it('rejects a ride history item without its timestamp', async () => {
   const { api: client } = api(s);
 
   await expect(client.rideHistory('rider')).rejects.toMatchObject({
+    status: 200,
+    body: { error: 'BAD_RESPONSE' },
+  });
+});
+
+it('gets and validates an authenticated receipt with an encoded ride id', async () => {
+  const receipt: Receipt = {
+    rideId: ride.id,
+    vehicleType: ride.vehicleType,
+    pickup: ride.pickup,
+    dropoff: ride.dropoff,
+    completedAt: '2026-11-20T17:00:00.000Z',
+    distanceM: 3449,
+    durationS: 720,
+    surgeBp: 10_000,
+    lines: {
+      trip: ride.fare,
+      surge: { amountMinor: 0, currency: 'KHR' },
+      bookingFee: { amountMinor: 1000, currency: 'KHR' },
+    },
+    total: { amountMinor: 5000, currency: 'KHR' },
+    driver: null,
+  };
+  const s = server(
+    { status: 200, body: tokens(1) },
+    { status: 200, body: receipt },
+    { status: 200, body: { ...receipt, distanceM: -1 } },
+  );
+  const { api: client } = api(s);
+  await client.verifyOtp('+85512345678', '000000');
+
+  await expect(client.receipt('ride/id?')).resolves.toEqual(receipt);
+  expect(s.calls[1]).toMatchObject({
+    method: 'GET',
+    path: '/rides/ride%2Fid%3F/receipt',
+    headers: { authorization: 'Bearer access-1' },
+  });
+  await expect(client.receipt(ride.id)).rejects.toMatchObject({
     status: 200,
     body: { error: 'BAD_RESPONSE' },
   });

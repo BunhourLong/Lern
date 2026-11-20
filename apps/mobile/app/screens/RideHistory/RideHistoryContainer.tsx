@@ -19,10 +19,12 @@ export default function RideHistoryContainer({
   as,
   loadPage,
   edges,
+  onOpen,
 }: {
   as: RideHistoryQuery['as'];
   loadPage: Api['rideHistory'];
   edges?: Edge[];
+  onOpen?(rideId: string): void;
 }) {
   const [history, setHistory] = useState(initial);
   const current = useRef(initial);
@@ -118,6 +120,7 @@ export default function RideHistoryContainer({
       refreshError={refreshError}
       loadingMore={more?.pending}
       moreError={more?.error}
+      onOpen={onOpen}
       onRefresh={() => loadFirst('refresh')}
       onRetryFirst={() => loadFirst('retry')}
       onEndReached={

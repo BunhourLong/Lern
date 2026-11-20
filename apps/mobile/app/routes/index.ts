@@ -14,6 +14,7 @@ export type RootStackParams = Record<
 > & {
   Otp: { phone: string; sentAt: number };
   NotificationStatus: NotificationTarget;
+  Receipt: { rideId: string };
 };
 
 export const Stack = createNativeStackNavigator<RootStackParams>();

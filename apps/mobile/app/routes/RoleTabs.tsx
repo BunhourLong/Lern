@@ -45,6 +45,7 @@ export function RoleTabs({
   driverStatus,
   settings,
   onApply,
+  onOpenReceipt,
   onDebug,
 }: {
   role: Role;
@@ -52,6 +53,7 @@ export function RoleTabs({
   driverStatus: DriverStatusActions;
   settings: SettingsActions;
   onApply: () => void;
+  onOpenReceipt: (rideId: string) => void;
   onDebug?: () => void;
 }) {
   const t = useT();
@@ -81,6 +83,7 @@ export function RoleTabs({
           as="rider"
           loadPage={loadRideHistory}
           edges={screenEdges}
+          onOpen={onOpenReceipt}
         />
       );
     return (
