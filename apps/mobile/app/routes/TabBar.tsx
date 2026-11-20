@@ -55,7 +55,12 @@ export function TabBar({ state, descriptors, navigation, icons }: Props) {
                 selected ? styles.selected : styles.unselected,
               ]}
             />
-            <Text role="caption" tone={selected ? 'primary' : 'muted'} centered>
+            <Text
+              role="caption"
+              tone={selected ? 'primary' : 'muted'}
+              centered
+              maxFontSizeMultiplier={2}
+            >
               {label}
             </Text>
           </Pressable>
