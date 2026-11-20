@@ -7,6 +7,7 @@ export type RootStackParams = Record<
   | 'Debug'
   | 'AppLock'
   | 'EnrollPin'
+  | 'DisablePin'
   | 'ConfirmPin'
   | 'DriverApply'
   | 'RiderRideMap',

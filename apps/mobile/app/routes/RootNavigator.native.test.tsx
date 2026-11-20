@@ -8,6 +8,7 @@ import { createActiveRideStore } from '../stores/active-ride.store';
 import { createAppConfigStore } from '../stores/app-config.store';
 import { createConnectionStore } from '../stores/connection.store';
 import { createDriverModeStore } from '../stores/driver-mode.store';
+import { createLanguageStore } from '../stores/language.store';
 import { createSecurityStore } from '../stores/security.store';
 import { createSessionStore } from '../stores/session.store';
 import { RootNavigator } from './RootNavigator';
@@ -44,6 +45,10 @@ function renderRiderTabs(debug: ReactNode = null) {
           connection: createConnectionStore(),
           activeRide: createActiveRideStore(),
           security: createSecurityStore(),
+          language: createLanguageStore(
+            { get: () => undefined, set: () => {}, remove: () => {} },
+            () => 'en-US',
+          ),
         },
         api: { requestOtp: jest.fn(), quote: jest.fn() },
         book: jest.fn(),
@@ -60,6 +65,7 @@ function renderRiderTabs(debug: ReactNode = null) {
         },
         becomeDriver: jest.fn(),
         enableLock: jest.fn(),
+        disableLock: jest.fn(),
         unlock: jest.fn(),
         interruptPinCheck: jest.fn(),
         signOut: jest.fn(),

@@ -6,7 +6,12 @@ import { AppPinScreen, type PinMode } from './AppPinScreen';
 
 export type PinActions = Pick<
   Core,
-  'enableLock' | 'unlock' | 'interruptPinCheck' | 'pinWaitMs' | 'signOut'
+  | 'enableLock'
+  | 'unlock'
+  | 'disableLock'
+  | 'interruptPinCheck'
+  | 'pinWaitMs'
+  | 'signOut'
 >;
 
 export function AppPinContainer({
@@ -65,12 +70,15 @@ export function AppPinContainer({
     try {
       if (mode === 'enroll') await core.enableLock(pin);
       else {
-        const result = await core.unlock(pin);
+        const result =
+          mode === 'disable'
+            ? await core.disableLock(pin)
+            : await core.unlock(pin);
         if (!result.ok) {
           if (mounted.current && 'waitMs' in result) {
             setPin('');
             setWait(core.pinWaitMs());
-            setError('pin.incorrect');
+            setError(mode === 'disable' ? 'pin.incorrect.disable' : 'pin.incorrect');
           }
           return;
         }
@@ -86,6 +94,8 @@ export function AppPinContainer({
 
   async function exit() {
     if (leaving.current) return;
+    // disableLock ignores interruptPinCheck, so a Cancel mid-check would still turn the lock off
+    if (mode === 'disable' && pending.current) return;
     leaving.current = true;
     core.interruptPinCheck();
     if (mode !== 'unlock') {

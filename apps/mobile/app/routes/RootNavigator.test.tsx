@@ -17,6 +17,7 @@ import type { NotificationTarget } from '../boot/core';
 import { createActiveRideStore } from '../stores/active-ride.store';
 import { createAppConfigStore } from '../stores/app-config.store';
 import { createConnectionStore } from '../stores/connection.store';
+import { createLanguageStore } from '../stores/language.store';
 import { createDriverModeStore } from '../stores/driver-mode.store';
 import { createSecurityStore } from '../stores/security.store';
 import { createSessionStore } from '../stores/session.store';
@@ -43,6 +44,7 @@ const me = (...roles: Me['roles']): Me => ({
   roles,
 });
 const mockColorScheme = jest.mocked(useColorScheme);
+const appLockSwitch = () => screen.getByRole('switch', { name: 'App lock' });
 
 beforeEach(() => {
   mockColorScheme.mockReturnValue('light');
@@ -75,6 +77,10 @@ function setup(
   const enableLock = jest.fn(async () =>
     security.getState().update({ enabled: true }),
   );
+  const disableLock = jest.fn(async () => {
+    security.getState().update({ enabled: false, locked: false, waitMs: 0 });
+    return { ok: true as const };
+  });
   const core = {
     stores: {
       session,
@@ -84,6 +90,10 @@ function setup(
       driverMode,
       connection,
       activeRide: createActiveRideStore(),
+      language: createLanguageStore(
+        { get: () => undefined, set: () => {}, remove: () => {} },
+        () => 'en-US',
+      ),
     },
     api: { requestOtp, quote: jest.fn() },
     book: jest.fn(),
@@ -107,6 +117,7 @@ function setup(
     }),
     signOut: jest.fn(),
     enableLock,
+    disableLock,
     interruptPinCheck: jest.fn(),
     pinWaitMs: () => 0,
   };
@@ -273,9 +284,7 @@ test('enrolls from Account after both PIN entries match', async () => {
   appConfig.getState().setGate({ status: 'ok' });
   await render(navigator);
   await fireEvent.press(screen.getByRole('tab', { name: 'Account' }));
-  await fireEvent.press(
-    screen.getByRole('button', { name: 'Set up app lock' }),
-  );
+  await fireEvent.press(appLockSwitch());
   await fireEvent.changeText(screen.getByLabelText('6-digit PIN'), '123456');
   await fireEvent.changeText(screen.getByLabelText('Confirm PIN'), '123457');
   await fireEvent.press(screen.getByRole('button', { name: 'Save PIN' }));
@@ -284,7 +293,44 @@ test('enrolls from Account after both PIN entries match', async () => {
   await fireEvent.changeText(screen.getByLabelText('Confirm PIN'), '123456');
   await fireEvent.press(screen.getByRole('button', { name: 'Save PIN' }));
   expect(enableLock).toHaveBeenCalledWith('123456');
-  expect(screen.getByText('App lock is on.')).toBeOnTheScreen();
+  expect(appLockSwitch()).toBeChecked();
+});
+
+test('turns app lock off through the PIN screen and returns to Account', async () => {
+  const { core, security, session, appConfig, navigator } = setup();
+  session.getState().signedIn(me('rider'));
+  appConfig.getState().setGate({ status: 'ok' });
+  security.getState().update({ enabled: true });
+  await render(navigator);
+
+  await fireEvent.press(screen.getByRole('tab', { name: 'Account' }));
+  expect(appLockSwitch()).toBeChecked();
+  await fireEvent.press(appLockSwitch());
+  expect(
+    screen.getByRole('header', { name: 'Turn off app lock' }),
+  ).toBeOnTheScreen();
+  await fireEvent.changeText(screen.getByLabelText('6-digit PIN'), '123456');
+  await fireEvent.press(screen.getByRole('button', { name: 'Turn off' }));
+
+  expect(core.disableLock).toHaveBeenCalledWith('123456');
+  expect(screen.getByRole('header', { name: 'Account' })).toBeOnTheScreen();
+  expect(appLockSwitch()).not.toBeChecked();
+});
+
+test('cancelling the turn-off PIN keeps app lock on', async () => {
+  const { core, security, session, appConfig, navigator } = setup();
+  session.getState().signedIn(me('rider'));
+  appConfig.getState().setGate({ status: 'ok' });
+  security.getState().update({ enabled: true });
+  await render(navigator);
+
+  await fireEvent.press(screen.getByRole('tab', { name: 'Account' }));
+  await fireEvent.press(appLockSwitch());
+  await fireEvent.press(screen.getByRole('button', { name: 'Cancel' }));
+
+  expect(core.disableLock).not.toHaveBeenCalled();
+  expect(screen.getByRole('header', { name: 'Account' })).toBeOnTheScreen();
+  expect(appLockSwitch()).toBeChecked();
 });
 
 test('opens the driver application from rider Account and resets to Driver Home on success', async () => {
@@ -294,9 +340,7 @@ test('opens the driver application from rider Account and resets to Driver Home 
   await render(navigator);
 
   await fireEvent.press(screen.getByRole('tab', { name: 'Account' }));
-  expect(
-    screen.getByRole('button', { name: 'Set up app lock' }),
-  ).toBeOnTheScreen();
+  expect(appLockSwitch()).not.toBeChecked();
   await fireEvent.press(
     screen.getByRole('button', { name: 'Drive with Lern' }),
   );
@@ -328,16 +372,14 @@ test('opens the driver application from rider Account and resets to Driver Home 
   ).toBeNull();
 });
 
-test('driver Account keeps app-lock enrollment and hides the application action', async () => {
+test('driver Account keeps the app-lock switch and hides the application action', async () => {
   const { session, appConfig, navigator } = setup();
   session.getState().signedIn(me('rider', 'driver'));
   appConfig.getState().setGate({ status: 'ok' });
   await render(navigator);
 
   await fireEvent.press(screen.getByRole('tab', { name: 'Account' }));
-  expect(
-    screen.getByRole('button', { name: 'Set up app lock' }),
-  ).toBeOnTheScreen();
+  expect(appLockSwitch()).not.toBeChecked();
   expect(screen.queryByRole('button', { name: 'Drive with Lern' })).toBeNull();
 });
 
@@ -544,10 +586,7 @@ test.each([
   for (const name of [middle, 'Account']) {
     await fireEvent.press(screen.getByRole('tab', { name }));
     expect(screen.getByRole('header', { name })).toBeOnTheScreen();
-    if (name === 'Account')
-      expect(
-        screen.getByRole('button', { name: 'Set up app lock' }),
-      ).toBeOnTheScreen();
+    if (name === 'Account') expect(appLockSwitch()).not.toBeChecked();
     else expect(screen.getByText('Coming soon.')).toBeOnTheScreen();
   }
 });
@@ -845,9 +884,7 @@ test('tab activation, form buttons and keyboard edits all report interaction', a
   );
   await fireEvent.press(screen.getByRole('tab', { name: 'Account' }));
   expect(interact).toHaveBeenCalledTimes(1);
-  await fireEvent.press(
-    screen.getByRole('button', { name: 'Set up app lock' }),
-  );
+  await fireEvent.press(appLockSwitch());
   expect(interact).toHaveBeenCalledTimes(2);
   await fireEvent.changeText(screen.getByLabelText('6-digit PIN'), '1');
   expect(interact).toHaveBeenCalledTimes(3);
@@ -888,7 +925,7 @@ test('a storage rejection keeps enrollment open and a double press writes once',
   core.enableLock.mockImplementationOnce(() => new Promise<void>((_, fail) => { reject = fail; }));
   await render(navigator);
   await fireEvent.press(screen.getByRole('tab', { name: 'Account' }));
-  await fireEvent.press(screen.getByRole('button', { name: 'Set up app lock' }));
+  await fireEvent.press(appLockSwitch());
   await fireEvent.changeText(screen.getByLabelText('6-digit PIN'), '123456');
   await fireEvent.changeText(screen.getByLabelText('Confirm PIN'), '123456');
   const save = () => screen.getByRole('button', { name: 'Save PIN' });
@@ -918,9 +955,7 @@ test('denies the button and text callbacks when the interaction expires', async 
   expect(screen.getByText('Rider home')).toBeOnTheScreen();
   interact.mockReturnValue(true);
   await fireEvent.press(screen.getByRole('tab', { name: 'Account' }));
-  await fireEvent.press(
-    screen.getByRole('button', { name: 'Set up app lock' }),
-  );
+  await fireEvent.press(appLockSwitch());
   const field = screen.getByLabelText('6-digit PIN');
   interact.mockReturnValue(false);
   await fireEvent.changeText(field, '123456');

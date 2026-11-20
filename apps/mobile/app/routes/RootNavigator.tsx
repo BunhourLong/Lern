@@ -54,6 +54,7 @@ type Props = Pick<
         | 'driverMode'
         | 'connection'
         | 'activeRide'
+        | 'language'
       >;
       api: Pick<Core['api'], 'requestOtp' | 'quote'>;
       signIn: Core['signIn'];
@@ -78,7 +79,6 @@ export function RootNavigator({
   const route = rootRoute(session, gate);
   const signedIn = route === 'rider' || route === 'driver';
   const locked = useStore(core.stores.security, state => state.locked);
-  const enabled = useStore(core.stores.security, state => state.enabled);
   const protectedRoutes = signedIn && !locked;
   const pendingAction = useRef<(() => void) | undefined>(undefined);
   const navigationRef = useNavigationContainerRef<RootStackParams>();
@@ -219,10 +219,14 @@ export function RootNavigator({
                     refreshLocationPermission,
                   }}
                   onOpenRideMap={() => navigation.navigate('RiderRideMap')}
+                  settings={{
+                    language: core.stores.language,
+                    security: core.stores.security,
+                    signOut: core.signOut,
+                    onEnroll: () => navigation.navigate('EnrollPin'),
+                    onDisableLock: () => navigation.navigate('DisablePin'),
+                  }}
                   onApply={() => navigation.navigate('DriverApply')}
-                  onEnroll={
-                    enabled ? undefined : () => navigation.navigate('EnrollPin')
-                  }
                   onDebug={
                     showDebug
                       ? () => requireAuth(() => navigation.navigate('Debug'))
@@ -261,6 +265,16 @@ export function RootNavigator({
                 <AppPinContainer
                   core={core}
                   mode="enroll"
+                  onCancel={navigation.goBack}
+                  onSuccess={navigation.goBack}
+                />
+              )}
+            </Stack.Screen>
+            <Stack.Screen name="DisablePin">
+              {({ navigation }) => (
+                <AppPinContainer
+                  core={core}
+                  mode="disable"
                   onCancel={navigation.goBack}
                   onSuccess={navigation.goBack}
                 />
