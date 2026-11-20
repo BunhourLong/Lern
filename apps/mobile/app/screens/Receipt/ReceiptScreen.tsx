@@ -1,3 +1,4 @@
+import type { ComponentProps } from 'react';
 import type { Receipt } from '@lern/contracts';
 import { View } from 'react-native';
 import { makeStyles, spacing } from '@theme';
@@ -9,6 +10,7 @@ import { useT } from '../../i18n';
 import { formatFare } from '../../utils/fare';
 import { formatPhnomPenhDateTime } from '../../utils/phnom-penh-date-time';
 import { approxUsd } from '../../utils/usd';
+import { ReceiptRating } from './components/ReceiptRating';
 
 export type ReceiptState =
   | { status: 'loading' | 'offline' | 'error' }
@@ -18,10 +20,12 @@ export default function ReceiptScreen({
   state,
   khrPerUsd,
   onRetry,
+  rating,
 }: {
   state: ReceiptState;
   khrPerUsd: number | null;
   onRetry(): void;
+  rating?: ComponentProps<typeof ReceiptRating>;
 }) {
   const t = useT();
   const s = useStyles();
@@ -74,7 +78,7 @@ export default function ReceiptScreen({
   return (
     <Screen scroll edges={['left', 'right', 'bottom']}>
       <View style={s.content}>
-        <View>
+        <View style={s.header}>
           <Text role="bodyStrong">
             {formatPhnomPenhDateTime(completedAt, t)}
           </Text>
@@ -137,6 +141,7 @@ export default function ReceiptScreen({
             />
           </View>
         )}
+        {rating && <ReceiptRating {...rating} />}
       </View>
     </Screen>
   );
@@ -145,6 +150,7 @@ export default function ReceiptScreen({
 const useStyles = makeStyles(() => ({
   message: { alignItems: 'flex-start', gap: spacing.sm },
   content: { gap: spacing.lg },
+  header: { paddingHorizontal: spacing.md },
   total: {
     flexDirection: 'row',
     flexWrap: 'wrap',
@@ -155,6 +161,11 @@ const useStyles = makeStyles(() => ({
   totalLabel: { flexShrink: 1 },
   totalAmount: { marginLeft: 'auto', flexShrink: 1 },
   rightAligned: { textAlign: 'right' },
-  metrics: { flexDirection: 'row', flexWrap: 'wrap', gap: spacing.md },
+  metrics: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: spacing.md,
+    paddingHorizontal: spacing.md,
+  },
   metric: { flexShrink: 1 },
 }));

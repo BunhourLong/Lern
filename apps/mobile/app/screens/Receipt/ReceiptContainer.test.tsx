@@ -1,6 +1,8 @@
-import type { Money, Receipt } from '@lern/contracts';
+import type { Money, Rating, Receipt } from '@lern/contracts';
 import { act, fireEvent, render, screen } from '@testing-library/react-native';
 import { StrictMode } from 'react';
+import { useColorScheme } from 'react-native';
+import { spacing, themes, touch } from '@theme';
 import { LanguageContext } from '../../i18n';
 import { ApiError } from '../../services/api.service';
 import { createAppConfigStore } from '../../stores/app-config.store';
@@ -10,6 +12,12 @@ jest.mock(
   'react-native-safe-area-context',
   () => jest.requireActual('react-native-safe-area-context/jest/mock').default,
 );
+
+jest.mock('react-native/Libraries/Utilities/useColorScheme', () => ({
+  default: jest.fn(() => 'light'),
+}));
+
+beforeEach(() => jest.mocked(useColorScheme).mockReturnValue('light'));
 
 const khr = (amountMinor: number): Money => ({ amountMinor, currency: 'KHR' });
 const receipt: Receipt = {
@@ -26,6 +34,15 @@ const receipt: Receipt = {
   driver: null,
 };
 const includeHidden = { includeHiddenElements: true };
+const deadline = Date.parse(receipt.completedAt) + 7 * 24 * 60 * 60 * 1000;
+const rateRide = async (
+  rideId: string,
+  rating: { stars: number; comment?: string },
+): Promise<Rating> => ({
+  rideId,
+  stars: rating.stars,
+  comment: rating.comment ?? null,
+});
 
 function deferredReceipt() {
   let resolve!: (value: Receipt) => void;
@@ -36,12 +53,18 @@ function deferredReceipt() {
 function showReceipt(
   loadReceipt: (rideId: string) => Promise<Receipt> = async () => receipt,
   appConfig = createAppConfigStore(),
+  options: {
+    rate?: typeof rateRide;
+    now?: () => number;
+  } = {},
 ) {
   return render(
     <ReceiptContainer
       rideId={receipt.rideId}
       loadReceipt={loadReceipt}
       appConfig={appConfig}
+      rate={options.rate ?? rateRide}
+      now={options.now ?? (() => deadline - 1)}
     />,
   );
 }
@@ -71,6 +94,16 @@ test('loads the requested ride and displays its local completion time and fare b
   expect(screen.queryByText('Surge')).toBeNull();
   expect(screen.queryByText('Commission')).toBeNull();
   expect(screen.queryByText('Your earnings')).toBeNull();
+});
+
+test('indents the date and metrics to the fare row text', async () => {
+  await showReceipt();
+  expect(screen.getByText('21 November 2026, 00:00').parent).toHaveStyle({
+    paddingHorizontal: spacing.md,
+  });
+  expect(screen.getByText('3.4 km').parent).toHaveStyle({
+    paddingHorizontal: spacing.md,
+  });
 });
 
 test('shows the positive surge and the driver’s commission and earnings', async () => {
@@ -161,6 +194,7 @@ test('localizes distance and duration in Khmer', async () => {
         rideId={receipt.rideId}
         loadReceipt={async () => receipt}
         appConfig={createAppConfigStore()}
+        rate={rateRide}
       />
     </LanguageContext.Provider>,
   );
@@ -211,6 +245,7 @@ test('a late receipt from before Retry never replaces the retried receipt', asyn
         rideId={receipt.rideId}
         loadReceipt={loadReceipt}
         appConfig={createAppConfigStore()}
+        rate={rateRide}
       />
     </StrictMode>,
   );
@@ -246,6 +281,7 @@ test('a late receipt for a replaced ride never appears over the current ride', a
       rideId={newRideId}
       loadReceipt={loadReceipt}
       appConfig={appConfig}
+      rate={rateRide}
     />,
   );
   await act(() => pending.resolve(receipt));
@@ -253,4 +289,308 @@ test('a late receipt for a replaced ride never appears over the current ride', a
   expect(loadReceipt.mock.calls).toEqual([[receipt.rideId], [newRideId]]);
   expect(screen.getByText('Motorbike')).toBeOnTheScreen();
   expect(screen.queryByText('Remork')).toBeNull();
+});
+
+const ratingControl = () => screen.getByRole('adjustable', { name: 'Rating' });
+const comment = () => screen.getByLabelText('Comment (optional)');
+const sendRating = () => screen.getByRole('button', { name: 'Send rating' });
+const star = (stars: number) =>
+  screen.getByRole('button', { name: `${stars} of 5 stars`, ...includeHidden });
+const adjust = (actionName: 'increment' | 'decrement') =>
+  fireEvent(ratingControl(), 'accessibilityAction', {
+    nativeEvent: { actionName },
+  });
+
+test.each([
+  [-1, true],
+  [0, false],
+  [1, false],
+])(
+  'shows the rating form at %i ms relative to the deadline only when eligible',
+  async (offset, visible) => {
+    await showReceipt(undefined, undefined, { now: () => deadline + offset });
+
+    if (visible) {
+      expect(ratingControl()).toHaveAccessibilityValue({
+        min: 1,
+        max: 5,
+        now: 0,
+        text: 'No rating',
+      });
+      expect(comment()).toHaveProp('maxLength', 500);
+      expect(comment()).toHaveProp('multiline', true);
+      expect(sendRating()).toBeDisabled();
+    } else {
+      expect(screen.queryByRole('adjustable')).toBeNull();
+      expect(screen.queryByRole('button', { name: 'Send rating' })).toBeNull();
+    }
+  },
+);
+
+test('keeps an eligible form and its rating result after the local deadline passes', async () => {
+  const now = jest.fn(() => deadline - 1);
+  const rate = jest.fn(rateRide);
+  await showReceipt(undefined, undefined, { now, rate });
+  expect(ratingControl()).toBeOnTheScreen();
+
+  now.mockReturnValue(deadline + 1);
+  await fireEvent.press(star(3));
+
+  expect(ratingControl()).toHaveAccessibilityValue({ now: 3 });
+  await fireEvent.press(sendRating());
+  expect(rate).toHaveBeenCalledWith(receipt.rideId, { stars: 3 });
+  expect(screen.getByText('Thanks for rating')).toBeOnTheScreen();
+});
+
+test('sends the ride rating and trimmed comment, then reads back the chosen stars', async () => {
+  const rate = jest.fn(rateRide);
+  await showReceipt(undefined, undefined, { rate });
+  await fireEvent.press(sendRating());
+  expect(rate).not.toHaveBeenCalled();
+  await fireEvent.press(star(4));
+  await fireEvent.changeText(comment(), '  Smooth ride!  ');
+  await fireEvent.press(sendRating());
+
+  expect(rate).toHaveBeenCalledWith(receipt.rideId, {
+    stars: 4,
+    comment: 'Smooth ride!',
+  });
+  expect(screen.getByText('Thanks for rating')).toHaveProp(
+    'accessibilityLiveRegion',
+    'polite',
+  );
+  expect(screen.getByLabelText('Your rating: 4 of 5 stars')).toHaveProp(
+    'accessible',
+    true,
+  );
+  expect(screen.getAllByText('★', includeHidden)).toHaveLength(4);
+  expect(screen.queryByText('★')).toBeNull();
+  expect(screen.queryByRole('adjustable')).toBeNull();
+  expect(screen.queryByLabelText('Comment (optional)')).toBeNull();
+  expect(screen.queryByRole('button', { name: 'Send rating' })).toBeNull();
+});
+
+test.each([
+  ['ALREADY_RATED', 'You already rated this ride.'],
+  [
+    'RATING_WINDOW_CLOSED',
+    'Rating closed: rides can be rated for 7 days after they end.',
+  ],
+])(
+  'shows %s as a read-only state and omits a blank comment',
+  async (code, message) => {
+    const rate = jest
+      .fn(rateRide)
+      .mockRejectedValue(new ApiError(409, { code }));
+    await showReceipt(undefined, undefined, { rate });
+    await fireEvent.press(star(1));
+    await fireEvent.changeText(comment(), '   ');
+    await fireEvent.press(sendRating());
+
+    expect(rate).toHaveBeenCalledWith(receipt.rideId, { stars: 1 });
+    expect(screen.getByText(message)).toHaveProp(
+      'accessibilityLiveRegion',
+      'polite',
+    );
+    expect(screen.queryByRole('adjustable')).toBeNull();
+    expect(screen.queryByLabelText('Comment (optional)')).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Send rating' })).toBeNull();
+  },
+);
+
+test('keeps the stars and comment offline and lets the rider send again', async () => {
+  const rate = jest.fn(rateRide).mockRejectedValueOnce(new ApiError(0, null));
+  await showReceipt(undefined, undefined, { rate });
+  await fireEvent.press(star(2));
+  await fireEvent.changeText(comment(), 'My comment');
+  await fireEvent.press(sendRating());
+
+  expect(screen.getByText('Offline')).toHaveProp(
+    'accessibilityLiveRegion',
+    'polite',
+  );
+  expect(ratingControl()).toHaveAccessibilityValue({ now: 2 });
+  expect(comment()).toHaveDisplayValue('My comment');
+  expect(sendRating()).toBeEnabled();
+  await fireEvent.press(sendRating());
+  expect(rate.mock.calls).toEqual([
+    [receipt.rideId, { stars: 2, comment: 'My comment' }],
+    [receipt.rideId, { stars: 2, comment: 'My comment' }],
+  ]);
+  expect(screen.getByText('Thanks for rating')).toBeOnTheScreen();
+});
+
+test('keeps the form for other errors, including other ride conflicts', async () => {
+  const rate = jest
+    .fn(rateRide)
+    .mockRejectedValue(new ApiError(409, { code: 'RIDE_NOT_COMPLETED' }));
+  await showReceipt(undefined, undefined, { rate });
+  await fireEvent.press(star(3));
+  await fireEvent.press(sendRating());
+
+  expect(screen.getByText("Couldn't send your rating. Try again.")).toHaveProp(
+    'accessibilityLiveRegion',
+    'polite',
+  );
+  expect(ratingControl()).toHaveAccessibilityValue({ now: 3 });
+  expect(sendRating()).toBeEnabled();
+});
+
+test('decrementing an unrated receipt leaves Send rating disabled', async () => {
+  await showReceipt();
+  await adjust('decrement');
+
+  expect(ratingControl()).toHaveAccessibilityValue({
+    now: 0,
+    text: 'No rating',
+  });
+  expect(sendRating()).toBeDisabled();
+});
+
+test('exposes one adjustable with bounded steps and hides the five touch targets', async () => {
+  jest.mocked(useColorScheme).mockReturnValue('dark');
+  await showReceipt();
+  expect(screen.getAllByRole('adjustable')).toHaveLength(1);
+  expect(screen.queryByRole('button', { name: /of 5 stars/ })).toBeNull();
+  expect(ratingControl()).toHaveProp('accessibilityActions', [
+    { name: 'increment' },
+    { name: 'decrement' },
+  ]);
+  expect(star(1)).toHaveStyle({ minWidth: touch.min, minHeight: touch.min });
+  await adjust('increment');
+  expect(ratingControl()).toHaveAccessibilityValue({
+    now: 1,
+    text: '1 of 5 stars',
+  });
+  await adjust('decrement');
+  expect(ratingControl()).toHaveAccessibilityValue({ now: 1 });
+  for (let i = 0; i < 5; i++) await adjust('increment');
+  expect(ratingControl()).toHaveAccessibilityValue({
+    now: 5,
+    text: '5 of 5 stars',
+  });
+  expect(screen.getAllByText('★', includeHidden)[0]).toHaveStyle({
+    color: themes.dark.primary,
+  });
+  await adjust('decrement');
+  expect(ratingControl()).toHaveAccessibilityValue({ now: 4 });
+  expect(screen.getByText('☆', includeHidden)).toHaveStyle({
+    color: themes.dark.textMuted,
+  });
+});
+
+test('announces the Khmer rating with a Western 5', async () => {
+  await render(
+    <LanguageContext.Provider value="km">
+      <ReceiptContainer
+        rideId={receipt.rideId}
+        loadReceipt={async () => receipt}
+        appConfig={createAppConfigStore()}
+        rate={rateRide}
+        now={() => deadline - 1}
+      />
+    </LanguageContext.Provider>,
+  );
+  const control = screen.getByRole('adjustable', { name: 'ការវាយតម្លៃ' });
+  await fireEvent(control, 'accessibilityAction', {
+    nativeEvent: { actionName: 'increment' },
+  });
+
+  expect(control).toHaveAccessibilityValue({
+    now: 1,
+    text: '1 ក្នុងចំណោមផ្កាយ 5',
+  });
+});
+
+test('caps Dynamic Type on the five glyphs while keeping their touch targets', async () => {
+  await showReceipt();
+  await fireEvent.press(star(2));
+
+  const glyphs = screen.getAllByText(/^[★☆]$/, includeHidden);
+  expect(glyphs).toHaveLength(5);
+  for (const glyph of glyphs) {
+    expect(glyph).toHaveProp('maxFontSizeMultiplier', 2);
+  }
+  for (let value = 1; value <= 5; value++) {
+    expect(star(value)).toHaveStyle({
+      minWidth: touch.min,
+      minHeight: touch.min,
+    });
+  }
+});
+
+test('sends only once for two presses before the busy render', async () => {
+  const rate = jest.fn(() => new Promise<Rating>(() => {}));
+  await showReceipt(undefined, undefined, { rate });
+  await fireEvent.press(star(5));
+  const button = sendRating();
+  await act(async () => {
+    await fireEvent.press(button);
+    await fireEvent.press(button);
+  });
+
+  expect(rate).toHaveBeenCalledTimes(1);
+  expect(sendRating()).toBeDisabled();
+  expect(sendRating()).toHaveProp('accessibilityState', {
+    busy: true,
+    disabled: true,
+  });
+});
+
+test('locks star taps, accessibility adjustments and comment editing while sending', async () => {
+  const rate = jest.fn(() => new Promise<Rating>(() => {}));
+  await showReceipt(undefined, undefined, { rate });
+  await fireEvent.press(star(3));
+  await fireEvent.press(sendRating());
+
+  await fireEvent.press(star(5));
+  expect(ratingControl()).toHaveAccessibilityValue({ now: 3 });
+  await adjust('increment');
+  expect(ratingControl()).toHaveAccessibilityValue({ now: 3 });
+  await adjust('decrement');
+  expect(ratingControl()).toHaveAccessibilityValue({ now: 3 });
+  expect(comment()).toHaveProp('editable', false);
+});
+
+test('a stale rating result cannot unlock or replace the next ride’s pending form', async () => {
+  let resolveFirst!: (value: Rating) => void;
+  const first = new Promise<Rating>(resolve => (resolveFirst = resolve));
+  const rate = jest
+    .fn(rateRide)
+    .mockReturnValueOnce(first)
+    .mockReturnValue(new Promise<Rating>(() => {}));
+  const nextRideId = '00000000-0000-4000-8000-000000000002';
+  const loadReceipt = async (rideId: string) => ({ ...receipt, rideId });
+  const appConfig = createAppConfigStore();
+  const now = () => deadline - 1;
+  const view = await showReceipt(loadReceipt, appConfig, { rate, now });
+  await fireEvent.press(star(5));
+  await fireEvent.press(sendRating());
+
+  await view.rerender(
+    <ReceiptContainer
+      rideId={nextRideId}
+      loadReceipt={loadReceipt}
+      appConfig={appConfig}
+      rate={rate}
+      now={now}
+    />,
+  );
+  await fireEvent.press(star(2));
+  const button = sendRating();
+  // Deliver the extra press before the busy render can block it.
+  await act(async () => {
+    await fireEvent.press(button);
+    resolveFirst({ rideId: receipt.rideId, stars: 5, comment: null });
+    await first;
+    await fireEvent.press(button);
+  });
+
+  expect(rate.mock.calls).toEqual([
+    [receipt.rideId, { stars: 5 }],
+    [nextRideId, { stars: 2 }],
+  ]);
+  expect(ratingControl()).toHaveAccessibilityValue({ now: 2 });
+  expect(sendRating()).toBeDisabled();
+  expect(screen.queryByText('Thanks for rating')).toBeNull();
 });

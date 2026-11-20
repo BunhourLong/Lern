@@ -62,6 +62,15 @@ test('lets the title and value wrap and the row grow beyond its minimum height',
   expect(style).not.toHaveProperty('height');
 });
 
+test('right-aligns the value even when the value wraps below the title', async () => {
+  await render(<ListRow title="Booking fee" value="12,000 ៛" />);
+
+  expect(screen.getByText('12,000 ៛')).toHaveStyle({
+    marginLeft: 'auto',
+    textAlign: 'right',
+  });
+});
+
 test.each([
   { title: 'Cash', value: undefined, name: 'Cash' },
   { title: 'Title', value: 'value', name: 'Title, value' },

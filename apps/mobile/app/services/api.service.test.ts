@@ -215,6 +215,41 @@ it('gets and validates an authenticated receipt with an encoded ride id', async 
   });
 });
 
+it('posts a rating to the encoded ride URL with a fresh key per submission', async () => {
+  const body = { stars: 4, comment: 'Smooth ride!' };
+  const rating = { rideId: ride.id, ...body };
+  const conflict = { code: 'ALREADY_RATED' };
+  const s = server(
+    { status: 200, body: tokens(1) },
+    { status: 201, body: rating },
+    { status: 409, body: conflict },
+  );
+  const { api: client } = api(s);
+  await client.verifyOtp('+85512345678', '000000');
+
+  expect(client).toHaveProperty('rate', expect.any(Function));
+  await expect(client.rate('ride/id?', body)).resolves.toEqual(rating);
+  await expect(client.rate('ride/id?', body)).rejects.toMatchObject({
+    status: 409,
+    body: conflict,
+  });
+  for (const call of s.calls.slice(1)) {
+    expect(call).toMatchObject({
+      method: 'POST',
+      path: '/rides/ride%2Fid%3F/rating',
+      headers: { authorization: 'Bearer access-1' },
+      body,
+    });
+    expect(
+      idempotencyKeySchema.safeParse(call.headers[IDEMPOTENCY_KEY_HEADER])
+        .success,
+    ).toBe(true);
+  }
+  expect(s.calls[1].headers[IDEMPOTENCY_KEY_HEADER]).not.toBe(
+    s.calls[2].headers[IDEMPOTENCY_KEY_HEADER],
+  );
+});
+
 it('posts the driver application with a key and validates the returned profile', async () => {
   const input = { vehicleType: 'moto', plate: 'PP 1' } as const;
   const profile = {

@@ -55,6 +55,7 @@ function renderRiderTabs(debug: ReactNode = null) {
           quote: jest.fn(),
           rideHistory: jest.fn(async () => ({ items: [], nextCursor: null })),
           receipt: jest.fn(),
+          rate: jest.fn(),
         },
         book: jest.fn(),
         signIn: jest.fn(),
