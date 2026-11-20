@@ -14,6 +14,7 @@ import { frameMapRegion } from '../../components/map-region';
 import { Button } from '../../components/Button';
 import { Text } from '../../components/Text';
 import { useT, type StringKey } from '../../i18n';
+import { formatFare } from '../../utils/fare';
 import RouteMessageScreen from '../RouteMessage/RouteMessageScreen';
 import { DriverRideCard } from './components/DriverRideCard';
 import {
@@ -23,7 +24,7 @@ import {
   type DriverStepAction,
 } from './driver-ride';
 import { OfferCard } from './components/OfferCard';
-import { formatOfferDistance, formatOfferFare } from './offer-format';
+import { formatOfferDistance } from './offer-format';
 
 export type OfferAction = 'accept' | 'decline';
 
@@ -201,7 +202,7 @@ export default function DriverStatusScreen({
                   distance: formatOfferDistance(offer.details.distanceM, t),
                 }),
                 fare: t('driverOffer.fare', {
-                  fare: formatOfferFare(offer.details.fare, t),
+                  fare: formatFare(offer.details.fare, t),
                 }),
                 vehicle: t('driverOffer.vehicle', {
                   vehicle: t(`driverApply.${offer.details.vehicleType}`),
@@ -276,7 +277,7 @@ function DriverRideContent({
   const t = useT();
   const summary = {
     title,
-    fare: t('driverOffer.fare', { fare: formatOfferFare(ride.fare, t) }),
+    fare: t('driverOffer.fare', { fare: formatFare(ride.fare, t) }),
     vehicle: t('driverOffer.vehicle', {
       vehicle: t(`driverApply.${ride.vehicleType}`),
     }),

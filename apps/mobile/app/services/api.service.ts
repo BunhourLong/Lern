@@ -23,6 +23,9 @@ import {
   type Quote,
   quoteSchema,
   type Ride,
+  type RideHistoryPage,
+  type RideHistoryQuery,
+  rideHistoryPageSchema,
   rideSchema,
   tokenPairSchema,
 } from '@lern/contracts';
@@ -205,6 +208,14 @@ export function createApi(deps: ApiDeps) {
       send('GET', '/me/active-ride', activeRidesSchema),
     ride: (rideId: string): Promise<Ride> =>
       send('GET', `/rides/${encodeURIComponent(rideId)}`, rideSchema),
+    rideHistory: (
+      as: RideHistoryQuery['as'],
+      cursor?: string,
+    ): Promise<RideHistoryPage> => {
+      const after =
+        cursor === undefined ? '' : `&cursor=${encodeURIComponent(cursor)}`;
+      return send('GET', `/rides?as=${as}${after}`, rideHistoryPageSchema);
+    },
     quote: (trip: CreateQuote): Promise<Quote> =>
       send('POST', '/quotes', quoteSchema, { body: trip, key: uuid() }),
     book: (quoteId: string, key = uuid()): Promise<Ride> =>

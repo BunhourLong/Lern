@@ -56,7 +56,7 @@ type Props = Pick<
         | 'activeRide'
         | 'language'
       >;
-      api: Pick<Core['api'], 'requestOtp' | 'quote'>;
+      api: Pick<Core['api'], 'requestOtp' | 'quote' | 'rideHistory'>;
       signIn: Core['signIn'];
       becomeDriver: Core['becomeDriver'];
     };
@@ -203,6 +203,7 @@ export function RootNavigator({
                     cancel: core.cancel,
                     getCurrentLocation,
                   }}
+                  loadRideHistory={core.api.rideHistory}
                   driverStatus={{
                     driverMode: core.stores.driverMode,
                     connection: core.stores.connection,

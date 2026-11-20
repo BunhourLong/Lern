@@ -42,7 +42,11 @@ jest.mock('../app/boot/app-core', () => {
       decline: jest.fn(),
       step: jest.fn(),
       cancel: jest.fn(),
-      api: { requestOtp: jest.fn(), quote: jest.fn() },
+      api: {
+        requestOtp: jest.fn(),
+        quote: jest.fn(),
+        rideHistory: jest.fn(async () => ({ items: [], nextCursor: null })),
+      },
       book: jest.fn(),
       queue: {
         pending: () => ({ steps: [], points: 0 }),

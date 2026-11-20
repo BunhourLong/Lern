@@ -1,0 +1,185 @@
+import type { RideHistoryItem } from '@lern/contracts';
+import {
+  ActivityIndicator,
+  FlatList,
+  RefreshControl,
+  StyleSheet,
+  View,
+} from 'react-native';
+import type { Edge } from 'react-native-safe-area-context';
+import { makeStyles, spacing, useTheme } from '@theme';
+import { Button } from '../../components/Button';
+import { Screen } from '../../components/Screen';
+import { Text } from '../../components/Text';
+import { useT } from '../../i18n';
+import { formatFare } from '../../utils/fare';
+import { formatPhnomPenhDateTime } from '../../utils/phnom-penh-date-time';
+
+export type PageError = 'offline' | 'error';
+
+type Props = {
+  edges?: Edge[];
+  items?: RideHistoryItem[];
+  loading: boolean;
+  refreshing: boolean;
+  firstError?: PageError;
+  refreshError?: PageError;
+  loadingMore?: boolean;
+  moreError?: PageError;
+  onRefresh(): void;
+  onRetryFirst(): void;
+  onEndReached?(): void;
+  onRetryFooter(): void;
+};
+
+export default function RideHistoryScreen({
+  edges,
+  items,
+  loading,
+  refreshing,
+  firstError,
+  refreshError,
+  loadingMore,
+  moreError,
+  onRefresh,
+  onRetryFirst,
+  onEndReached,
+  onRetryFooter,
+}: Props) {
+  const t = useT();
+  const s = useStyles();
+  const { colors } = useTheme();
+  const loadingLabel = t('rideHistory.loading');
+  const retryLabel = t('common.retry');
+  const footerError = refreshError ?? moreError;
+  const footerErrorKey = refreshError
+    ? 'rideHistory.error'
+    : 'rideHistory.moreError';
+
+  return (
+    <Screen edges={edges}>
+      <FlatList
+        testID="ride-history-list"
+        data={items}
+        keyExtractor={item => item.id}
+        contentInsetAdjustmentBehavior="automatic"
+        alwaysBounceVertical
+        refreshControl={
+          <RefreshControl
+            refreshing={refreshing}
+            onRefresh={onRefresh}
+            tintColor={colors.primary}
+            colors={[colors.primary]}
+            progressBackgroundColor={colors.surface}
+          />
+        }
+        onEndReached={onEndReached}
+        onEndReachedThreshold={0.2}
+        ListHeaderComponent={<Text role="title">{t('tab.activity')}</Text>}
+        ListEmptyComponent={
+          firstError ? (
+            <View style={s.message}>
+              <Text accessibilityLiveRegion="polite">
+                {t(
+                  firstError === 'offline'
+                    ? 'sync.offline'
+                    : 'rideHistory.error',
+                )}
+              </Text>
+              <Button
+                label={retryLabel}
+                variant="secondary"
+                onPress={onRetryFirst}
+                loading={loading}
+              />
+            </View>
+          ) : loading ? (
+            <View style={s.message}>
+              <Text accessibilityLiveRegion="polite">{loadingLabel}</Text>
+            </View>
+          ) : !refreshing ? (
+            <View style={s.message}>
+              <Text role="bodyStrong">{t('rideHistory.empty.title')}</Text>
+              <Text tone="muted">{t('rideHistory.empty.body')}</Text>
+            </View>
+          ) : undefined
+        }
+        ListFooterComponent={
+          footerError ? (
+            <View style={s.message}>
+              <Text role="caption" accessibilityLiveRegion="polite">
+                {t(footerError === 'offline' ? 'sync.offline' : footerErrorKey)}
+              </Text>
+              <Button
+                label={retryLabel}
+                variant="ghost"
+                onPress={onRetryFooter}
+                loading={refreshError ? refreshing : loadingMore}
+              />
+            </View>
+          ) : loadingMore ? (
+            <ActivityIndicator
+              style={s.progress}
+              color={colors.primary}
+              accessible
+              accessibilityRole="progressbar"
+              accessibilityLabel={loadingLabel}
+              accessibilityState={{ busy: true }}
+            />
+          ) : undefined
+        }
+        renderItem={({ item }) => {
+          // The history endpoint returns finished rides only.
+          const status = item.status as
+            | 'completed'
+            | 'cancelled'
+            | 'no_driver_found';
+          const date = formatPhnomPenhDateTime(item.createdAt, t);
+          const statusLabel = t(`rideHistory.status.${status}`);
+          const vehicle = t(`driverApply.${item.vehicleType}`);
+          const fare = formatFare(item.fare, t);
+          return (
+            <View
+              accessible
+              accessibilityLabel={[date, statusLabel, vehicle, fare].join(', ')}
+            >
+              <View
+                accessibilityElementsHidden
+                importantForAccessibility="no-hide-descendants"
+                style={s.row}
+              >
+                <View style={s.details}>
+                  <Text role="bodyStrong">{date}</Text>
+                  <Text tone="muted">{statusLabel}</Text>
+                </View>
+                <View style={s.amount}>
+                  <Text role="bodyStrong">{fare}</Text>
+                  <Text tone="muted">{vehicle}</Text>
+                </View>
+              </View>
+            </View>
+          );
+        }}
+      />
+    </Screen>
+  );
+}
+
+const useStyles = makeStyles(t => ({
+  message: {
+    paddingVertical: spacing.md,
+    gap: spacing.xs,
+    alignItems: 'flex-start',
+  },
+  progress: { marginVertical: spacing.md },
+  row: {
+    paddingVertical: spacing.md,
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: spacing.sm,
+    borderBottomWidth: StyleSheet.hairlineWidth,
+    borderBottomColor: t.colors.border,
+  },
+  details: { flexGrow: 1, flexShrink: 1 },
+  amount: { flexShrink: 1 },
+}));

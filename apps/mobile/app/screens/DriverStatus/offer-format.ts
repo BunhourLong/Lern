@@ -1,4 +1,1 @@
-export {
-  formatDistance as formatOfferDistance,
-  formatFare as formatOfferFare,
-} from '../../utils/trip-format';
+export { formatDistance as formatOfferDistance } from '../../utils/trip-format';
