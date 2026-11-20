@@ -1,7 +1,7 @@
 import type { BottomTabBarProps } from '@react-navigation/bottom-tabs';
 import { fireEvent, render, screen } from '@testing-library/react-native';
 import { StyleSheet, useColorScheme } from 'react-native';
-import { themes } from '@theme';
+import { fonts, themes } from '@theme';
 import { TabBar } from './TabBar';
 
 jest.mock('react-native/Libraries/Utilities/useColorScheme', () => ({
@@ -76,6 +76,19 @@ test('caps the tab label size so labels do not break mid-word at large text', as
   await setup();
   for (const name of ['Home', 'Account']) {
     expect(screen.getByText(name)).toHaveProp('maxFontSizeMultiplier', 2);
+  }
+});
+
+test('shows the selected label in semibold so selection is not colour alone', async () => {
+  await setup();
+  const family = (name: string) =>
+    StyleSheet.flatten(screen.getByText(name).props.style).fontFamily;
+  expect(family('Home')).toBe(fonts.semiBold);
+  expect(family('Account')).toBe(fonts.regular);
+  for (const name of ['Home', 'Account']) {
+    expect(
+      StyleSheet.flatten(screen.getByText(name).props.style).fontWeight,
+    ).toBeUndefined();
   }
 });
 
