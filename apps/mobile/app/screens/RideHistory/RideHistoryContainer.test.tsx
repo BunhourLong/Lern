@@ -1,5 +1,11 @@
 import type { RideHistoryItem, RideHistoryPage } from '@lern/contracts';
-import { act, fireEvent, render, screen } from '@testing-library/react-native';
+import {
+  act,
+  fireEvent,
+  render,
+  screen,
+  within,
+} from '@testing-library/react-native';
 import { RefreshControl, useColorScheme } from 'react-native';
 import { touch } from '@theme';
 import { InteractionContext } from '../../hooks/use-interaction';
@@ -112,6 +118,28 @@ test('opens a completed ride from its single accessible row button', async () =>
   await fireEvent.press(row);
   expect(onOpen).toHaveBeenCalledTimes(1);
   expect(onOpen).toHaveBeenCalledWith(completed.id);
+});
+
+test('draws a screen-reader-hidden chevron only on the completed ride button', async () => {
+  await render(
+    <RideHistoryContainer
+      as="rider"
+      loadPage={async () => ({
+        items: [completed, cancelled, unmatched],
+        nextCursor: null,
+      })}
+      onOpen={jest.fn()}
+    />,
+  );
+
+  expect(screen.queryByText('›')).toBeNull();
+  expect(
+    screen.getAllByText('›', { includeHiddenElements: true }),
+  ).toHaveLength(1);
+  const row = screen.getByRole('button', { name: /Completed, Remork/ });
+  expect(
+    within(row).getByText('›', { includeHiddenElements: true }),
+  ).toBeOnTheScreen();
 });
 
 test('gives the completed ride button the minimum touch height', async () => {

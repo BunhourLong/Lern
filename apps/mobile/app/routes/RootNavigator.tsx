@@ -43,7 +43,7 @@ type Props = Pick<
         | 'activeRide'
         | 'language'
       >;
-      api: Pick<Core['api'], 'requestOtp' | 'rideHistory' | 'receipt'>;
+      api: Pick<Core['api'], 'requestOtp' | 'rideHistory' | 'receipt' | 'rate'>;
       signIn: Core['signIn'];
       becomeDriver: Core['becomeDriver'];
     };
@@ -233,6 +233,7 @@ export function RootNavigator({
                 <ReceiptContainer
                   rideId={params.rideId}
                   loadReceipt={core.api.receipt}
+                  rate={core.api.rate}
                   appConfig={core.stores.appConfig}
                 />
               )}

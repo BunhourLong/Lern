@@ -63,5 +63,11 @@ const useStyles = makeStyles(t => ({
   },
   pressed: { opacity: opacity.pressed },
   details: { flexGrow: 1, flexShrink: 1, flexBasis: 'auto', gap: spacing.xs },
-  value: { ...type.body, color: t.colors.textMuted, flexShrink: 1 },
+  value: {
+    ...type.body,
+    color: t.colors.textMuted,
+    flexShrink: 1,
+    marginLeft: 'auto',
+    textAlign: 'right',
+  },
 }));

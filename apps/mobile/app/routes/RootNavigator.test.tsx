@@ -63,6 +63,7 @@ function setup(
     async (): Promise<RideHistoryPage> => ({ items: [], nextCursor: null }),
   );
   const receipt = jest.fn<Promise<Receipt>, [string]>();
+  const rate = jest.fn();
   const signIn = jest
     .fn<Promise<void>, [string, string]>()
     .mockResolvedValue(undefined);
@@ -87,7 +88,7 @@ function setup(
         () => 'en-US',
       ),
     },
-    api: { requestOtp, rideHistory, receipt },
+    api: { requestOtp, rideHistory, receipt, rate },
     setOnline: jest.fn(),
     refreshAvailability: jest.fn(),
     accept: jest.fn(),
@@ -142,13 +143,17 @@ test('opens rider history from Activity through the injected API', async () => {
   expect(screen.getByText('No rides yet')).toBeOnTheScreen();
 });
 
-test('opens the native-header receipt for the completed ride pressed in Activity', async () => {
+test('opens the native-header receipt from Activity and submits its rating through the API', async () => {
   const { core, session, appConfig, navigator } = setup();
   const rideId = '00000000-0000-4000-8000-000000000001';
   const pickup = { lat: 11.55, lng: 104.92 };
   const dropoff = { lat: 11.54, lng: 104.92 };
   const fare = { amountMinor: 5000, currency: 'KHR' } as const;
   const zero = { ...fare, amountMinor: 0 };
+  jest
+    .spyOn(Date, 'now')
+    .mockReturnValue(Date.parse('2026-11-21T12:00:00.000Z'));
+  core.api.rate.mockResolvedValue({ rideId, stars: 1, comment: null });
   session.getState().signedIn(me('rider'));
   appConfig.getState().setGate({ status: 'ok' });
   core.api.rideHistory.mockResolvedValue({
@@ -195,6 +200,16 @@ test('opens the native-header receipt for the completed ride pressed in Activity
   ).toContainEqual(
     expect.objectContaining({ title: 'Receipt', backTitle: 'Back' }),
   );
+
+  await fireEvent(
+    screen.getByRole('adjustable', { name: 'Rating' }),
+    'accessibilityAction',
+    {
+      nativeEvent: { actionName: 'increment' },
+    },
+  );
+  await fireEvent.press(screen.getByRole('button', { name: 'Send rating' }));
+  expect(core.api.rate).toHaveBeenCalledWith(rideId, { stars: 1 });
 });
 
 test('wires the driver Home toggle to the injected permission and core action', async () => {

@@ -22,6 +22,7 @@ import {
   offerSchema,
   type Quote,
   quoteSchema,
+  ratingSchema,
   type Receipt,
   receiptSchema,
   type Ride,
@@ -212,6 +213,20 @@ export function createApi(deps: ApiDeps) {
       send('GET', `/rides/${encodeURIComponent(rideId)}`, rideSchema),
     receipt: (rideId: string): Promise<Receipt> =>
       send('GET', `/rides/${encodeURIComponent(rideId)}/receipt`, receiptSchema),
+    rate: (
+      rideId: string,
+      rating: { stars: number; comment?: string },
+      key = uuid(),
+    ) =>
+      send(
+        'POST',
+        `/rides/${encodeURIComponent(rideId)}/rating`,
+        ratingSchema,
+        {
+          body: rating,
+          key,
+        },
+      ),
     rideHistory: (
       as: RideHistoryQuery['as'],
       cursor?: string,

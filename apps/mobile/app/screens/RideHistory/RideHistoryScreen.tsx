@@ -144,6 +144,7 @@ export default function RideHistoryScreen({
           const vehicle = t(`driverApply.${item.vehicleType}`);
           const fare = formatFare(item.fare, t);
           const label = [date, statusLabel, vehicle, fare].join(', ');
+          const open = status === 'completed' ? onOpen : undefined;
           const content = (
             <View
               accessibilityElementsHidden
@@ -155,22 +156,25 @@ export default function RideHistoryScreen({
                 <Text tone="muted">{statusLabel}</Text>
               </View>
               <View style={s.amount}>
-                <Text role="bodyStrong" style={s.rightAligned}>
-                  {fare}
-                </Text>
-                <Text tone="muted" style={s.rightAligned}>
-                  {vehicle}
-                </Text>
+                <View style={s.fare}>
+                  <Text role="bodyStrong" style={s.rightAligned}>
+                    {fare}
+                  </Text>
+                  <Text tone="muted" style={s.rightAligned}>
+                    {vehicle}
+                  </Text>
+                </View>
+                {open && <Text tone="muted">›</Text>}
               </View>
             </View>
           );
-          return status === 'completed' && onOpen ? (
+          return open ? (
             <Pressable
               accessibilityRole="button"
               accessibilityLabel={label}
               accessibilityHint={t('rideHistory.openReceipt')}
               onPress={() => {
-                if (interact()) onOpen(item.id);
+                if (interact()) open(item.id);
               }}
               style={({ pressed }) => [s.target, pressed && s.pressed]}
             >
@@ -203,7 +207,14 @@ const useStyles = makeStyles(t => ({
     borderBottomColor: t.colors.border,
   },
   details: { flexGrow: 1, flexShrink: 1 },
-  amount: { marginLeft: 'auto', flexShrink: 1 },
+  amount: {
+    marginLeft: 'auto',
+    flexShrink: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.sm,
+  },
+  fare: { flexShrink: 1 },
   rightAligned: { textAlign: 'right' },
   target: { minHeight: touch.min, minWidth: touch.min },
   pressed: { opacity: opacity.pressed },
