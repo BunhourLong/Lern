@@ -2,15 +2,17 @@ import type { RideHistoryItem } from '@lern/contracts';
 import {
   ActivityIndicator,
   FlatList,
+  Pressable,
   RefreshControl,
   StyleSheet,
   View,
 } from 'react-native';
 import type { Edge } from 'react-native-safe-area-context';
-import { makeStyles, spacing, useTheme } from '@theme';
+import { makeStyles, opacity, spacing, touch, useTheme } from '@theme';
 import { Button } from '../../components/Button';
 import { Screen } from '../../components/Screen';
 import { Text } from '../../components/Text';
+import { useInteraction } from '../../hooks/use-interaction';
 import { useT } from '../../i18n';
 import { formatFare } from '../../utils/fare';
 import { formatPhnomPenhDateTime } from '../../utils/phnom-penh-date-time';
@@ -26,6 +28,7 @@ type Props = {
   refreshError?: PageError;
   loadingMore?: boolean;
   moreError?: PageError;
+  onOpen?(rideId: string): void;
   onRefresh(): void;
   onRetryFirst(): void;
   onEndReached?(): void;
@@ -41,12 +44,14 @@ export default function RideHistoryScreen({
   refreshError,
   loadingMore,
   moreError,
+  onOpen,
   onRefresh,
   onRetryFirst,
   onEndReached,
   onRetryFooter,
 }: Props) {
   const t = useT();
+  const interact = useInteraction();
   const s = useStyles();
   const { colors } = useTheme();
   const loadingLabel = t('rideHistory.loading');
@@ -138,25 +143,42 @@ export default function RideHistoryScreen({
           const statusLabel = t(`rideHistory.status.${status}`);
           const vehicle = t(`driverApply.${item.vehicleType}`);
           const fare = formatFare(item.fare, t);
-          return (
+          const label = [date, statusLabel, vehicle, fare].join(', ');
+          const content = (
             <View
-              accessible
-              accessibilityLabel={[date, statusLabel, vehicle, fare].join(', ')}
+              accessibilityElementsHidden
+              importantForAccessibility="no-hide-descendants"
+              style={s.row}
             >
-              <View
-                accessibilityElementsHidden
-                importantForAccessibility="no-hide-descendants"
-                style={s.row}
-              >
-                <View style={s.details}>
-                  <Text role="bodyStrong">{date}</Text>
-                  <Text tone="muted">{statusLabel}</Text>
-                </View>
-                <View style={s.amount}>
-                  <Text role="bodyStrong">{fare}</Text>
-                  <Text tone="muted">{vehicle}</Text>
-                </View>
+              <View style={s.details}>
+                <Text role="bodyStrong">{date}</Text>
+                <Text tone="muted">{statusLabel}</Text>
               </View>
+              <View style={s.amount}>
+                <Text role="bodyStrong" style={s.rightAligned}>
+                  {fare}
+                </Text>
+                <Text tone="muted" style={s.rightAligned}>
+                  {vehicle}
+                </Text>
+              </View>
+            </View>
+          );
+          return status === 'completed' && onOpen ? (
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={label}
+              accessibilityHint={t('rideHistory.openReceipt')}
+              onPress={() => {
+                if (interact()) onOpen(item.id);
+              }}
+              style={({ pressed }) => [s.target, pressed && s.pressed]}
+            >
+              {content}
+            </Pressable>
+          ) : (
+            <View accessible accessibilityLabel={label}>
+              {content}
             </View>
           );
         }}
@@ -181,5 +203,8 @@ const useStyles = makeStyles(t => ({
     borderBottomColor: t.colors.border,
   },
   details: { flexGrow: 1, flexShrink: 1 },
-  amount: { flexShrink: 1 },
+  amount: { marginLeft: 'auto', flexShrink: 1 },
+  rightAligned: { textAlign: 'right' },
+  target: { minHeight: touch.min, minWidth: touch.min },
+  pressed: { opacity: opacity.pressed },
 }));

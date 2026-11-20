@@ -51,6 +51,7 @@ export function RoleTabs({
   onOpenRideMap,
   settings,
   onApply,
+  onOpenReceipt,
   onDebug,
 }: {
   role: Role;
@@ -60,6 +61,7 @@ export function RoleTabs({
   onOpenRideMap?: () => void;
   settings: SettingsActions;
   onApply: () => void;
+  onOpenReceipt: (rideId: string) => void;
   onDebug?: () => void;
 }) {
   const t = useT();
@@ -98,6 +100,7 @@ export function RoleTabs({
           as="rider"
           loadPage={loadRideHistory}
           edges={screenEdges}
+          onOpen={onOpenReceipt}
         />
       );
     return <RouteMessageContainer route={name} edges={screenEdges} />;

@@ -1,4 +1,4 @@
-import type { Me } from '@lern/contracts';
+import type { Me, Receipt, RideHistoryPage } from '@lern/contracts';
 import { act, fireEvent, render, screen } from '@testing-library/react-native';
 import { createContext, useContext } from 'react';
 import {
@@ -71,7 +71,10 @@ function setup(
   const requestOtp = jest
     .fn<Promise<undefined>, [string]>()
     .mockResolvedValue(undefined);
-  const rideHistory = jest.fn(async () => ({ items: [], nextCursor: null }));
+  const rideHistory = jest.fn(
+    async (): Promise<RideHistoryPage> => ({ items: [], nextCursor: null }),
+  );
+  const receipt = jest.fn<Promise<Receipt>, [string]>();
   const signIn = jest
     .fn<Promise<void>, [string, string]>()
     .mockResolvedValue(undefined);
@@ -96,7 +99,7 @@ function setup(
         () => 'en-US',
       ),
     },
-    api: { requestOtp, quote: jest.fn(), rideHistory },
+    api: { requestOtp, quote: jest.fn(), rideHistory, receipt },
     book: jest.fn(),
     setOnline: jest.fn(),
     refreshAvailability: jest.fn(),
@@ -158,6 +161,61 @@ test('opens rider history from Activity through the injected API', async () => {
 
   expect(core.api.rideHistory).toHaveBeenCalledWith('rider');
   expect(screen.getByText('No rides yet')).toBeOnTheScreen();
+});
+
+test('opens the native-header receipt for the completed ride pressed in Activity', async () => {
+  const { core, session, appConfig, navigator } = setup();
+  const rideId = '00000000-0000-4000-8000-000000000001';
+  const pickup = { lat: 11.55, lng: 104.92 };
+  const dropoff = { lat: 11.54, lng: 104.92 };
+  const fare = { amountMinor: 5000, currency: 'KHR' } as const;
+  const zero = { ...fare, amountMinor: 0 };
+  session.getState().signedIn(me('rider'));
+  appConfig.getState().setGate({ status: 'ok' });
+  core.api.rideHistory.mockResolvedValue({
+    items: [
+      {
+        id: rideId,
+        status: 'completed',
+        version: 3,
+        vehicleType: 'remork',
+        pickup,
+        dropoff,
+        fare,
+        createdAt: '2026-11-20T16:45:00.000Z',
+      },
+    ],
+    nextCursor: null,
+  });
+  core.api.receipt.mockResolvedValue({
+    rideId,
+    vehicleType: 'remork',
+    pickup,
+    dropoff,
+    completedAt: '2026-11-20T17:00:00.000Z',
+    distanceM: 3449,
+    durationS: 900,
+    surgeBp: 10_000,
+    lines: { trip: fare, bookingFee: zero, surge: zero },
+    total: fare,
+    driver: null,
+  });
+  await render(navigator);
+  await fireEvent.press(screen.getByRole('tab', { name: 'Activity' }));
+  await fireEvent.press(
+    screen.getByRole('button', { name: /Completed, Remork/ }),
+  );
+
+  expect(core.api.receipt).toHaveBeenCalledTimes(1);
+  expect(core.api.receipt).toHaveBeenCalledWith(rideId);
+  expect(screen.getByText('21 November 2026, 00:00')).toBeOnTheScreen();
+  expect(
+    screen.container
+      .queryAll(node => node.type === 'RNSScreenStackHeaderConfig')
+      .map(header => header.props),
+  ).toContainEqual(
+    expect.objectContaining({ title: 'Receipt', backTitle: 'Back' }),
+  );
 });
 
 test('wires the driver Home toggle to the injected permission and core action', async () => {

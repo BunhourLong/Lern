@@ -18,6 +18,7 @@ import DriverApplyContainer from '../screens/DriverApply/DriverApplyContainer';
 import LoginContainer from '../screens/Login/LoginContainer';
 import OtpContainer from '../screens/Otp/OtpContainer';
 import type { DriverStatusActions } from '../screens/DriverStatus/DriverStatusContainer';
+import ReceiptContainer from '../screens/Receipt/ReceiptContainer';
 import type { RiderBookingActions } from '../screens/RiderBooking/RiderBookingContainer';
 import RiderRideMapContainer from '../screens/RiderRideMap/RiderRideMapContainer';
 import RouteMessageContainer from '../screens/RouteMessage/RouteMessageContainer';
@@ -56,7 +57,10 @@ type Props = Pick<
         | 'activeRide'
         | 'language'
       >;
-      api: Pick<Core['api'], 'requestOtp' | 'quote' | 'rideHistory'>;
+      api: Pick<
+        Core['api'],
+        'requestOtp' | 'quote' | 'rideHistory' | 'receipt'
+      >;
       signIn: Core['signIn'];
       becomeDriver: Core['becomeDriver'];
     };
@@ -228,6 +232,9 @@ export function RootNavigator({
                     onDisableLock: () => navigation.navigate('DisablePin'),
                   }}
                   onApply={() => navigation.navigate('DriverApply')}
+                  onOpenReceipt={rideId =>
+                    navigation.navigate('Receipt', { rideId })
+                  }
                   onDebug={
                     showDebug
                       ? () => requireAuth(() => navigation.navigate('Debug'))
@@ -260,6 +267,22 @@ export function RootNavigator({
               }}
             >
               {() => <DriverApplyContainer becomeDriver={core.becomeDriver} />}
+            </Stack.Screen>
+            <Stack.Screen
+              name="Receipt"
+              options={{
+                headerShown: true,
+                title: t('receipt.title'),
+                headerBackTitle: t('route.back'),
+              }}
+            >
+              {({ route: { params } }) => (
+                <ReceiptContainer
+                  rideId={params.rideId}
+                  loadReceipt={core.api.receipt}
+                  appConfig={core.stores.appConfig}
+                />
+              )}
             </Stack.Screen>
             <Stack.Screen name="EnrollPin">
               {({ navigation }) => (
@@ -331,10 +354,7 @@ export function RootNavigator({
           <Stack.Group>
             <Stack.Screen name={route}>
               {() => (
-                <RouteMessageContainer
-                  route={route}
-                  storeUrl={storeUrl}
-                />
+                <RouteMessageContainer route={route} storeUrl={storeUrl} />
               )}
             </Stack.Screen>
           </Stack.Group>
