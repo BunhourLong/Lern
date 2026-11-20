@@ -302,7 +302,10 @@ test.each([false, true])(
     const chevrons = screen.getAllByText('›', { includeHiddenElements: true });
     expect(chevrons).toHaveLength(showRiderHistory ? 2 : 1);
     for (const chevron of chevrons) {
-      expect(chevron).toHaveStyle({ color: themes.light.textMuted });
+      expect(chevron).toHaveStyle({
+        color: themes.light.textMuted,
+        flexShrink: 0,
+      });
     }
     expect(screen.queryByText('›')).toBeNull();
     await fireEvent.press(button('Your trips'));

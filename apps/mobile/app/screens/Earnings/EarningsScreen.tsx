@@ -98,7 +98,7 @@ export default function EarningsScreen({
                   accessibilityElementsHidden
                   importantForAccessibility="no-hide-descendants"
                 >
-                  <ListRow title={title} value="›" />
+                  <ListRow title={title} chevron />
                 </View>
               </Pressable>
             );
