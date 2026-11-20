@@ -55,6 +55,7 @@ test('routes to maintenance when app config also requires an update', () => {
       maintenance: true,
       ios: { minVersion: '2.0', storeUrl: update.storeUrl },
       android: null,
+      khrPerUsd: 4000,
     },
     'ios',
     '1.0',

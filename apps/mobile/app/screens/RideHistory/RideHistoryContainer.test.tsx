@@ -1,0 +1,410 @@
+import type { RideHistoryItem, RideHistoryPage } from '@lern/contracts';
+import { act, fireEvent, render, screen } from '@testing-library/react-native';
+import { RefreshControl, useColorScheme } from 'react-native';
+import { LanguageContext } from '../../i18n';
+import { ApiError } from '../../services/api.service';
+import RideHistoryContainer from './RideHistoryContainer';
+
+jest.mock(
+  'react-native-safe-area-context',
+  () => jest.requireActual('react-native-safe-area-context/jest/mock').default,
+);
+
+jest.mock('react-native/Libraries/Utilities/useColorScheme', () => ({
+  default: jest.fn(() => 'light'),
+}));
+
+const completed: RideHistoryItem = {
+  id: '00000000-0000-4000-8000-000000000001',
+  status: 'completed',
+  version: 3,
+  vehicleType: 'remork',
+  pickup: { lat: 11.55, lng: 104.92 },
+  dropoff: { lat: 11.54, lng: 104.92 },
+  fare: { amountMinor: 12_000, currency: 'KHR' },
+  createdAt: '2026-11-20T17:00:00.000Z',
+};
+const cancelled: RideHistoryItem = {
+  ...completed,
+  id: '00000000-0000-4000-8000-000000000002',
+  status: 'cancelled',
+  vehicleType: 'moto',
+  createdAt: '2026-11-20T16:59:59.999Z',
+};
+const unmatched: RideHistoryItem = {
+  ...cancelled,
+  id: '00000000-0000-4000-8000-000000000003',
+  status: 'no_driver_found',
+  vehicleType: 'bajaj',
+};
+const first = { items: [completed], nextCursor: 'page-2' };
+const last = { items: [cancelled, unmatched], nextCursor: null };
+const empty = { items: [], nextCursor: null };
+const list = () => screen.getByTestId('ride-history-list');
+const retry = () => screen.getByRole('button', { name: 'Try again' });
+const rowText = (text: string) =>
+  screen.queryByText(text, { includeHiddenElements: true });
+
+beforeEach(() => jest.mocked(useColorScheme).mockReturnValue('light'));
+
+function deferredPage() {
+  let resolve!: (page: RideHistoryPage) => void;
+  const promise = new Promise<RideHistoryPage>(done => (resolve = done));
+  return { promise, resolve };
+}
+
+function reachListEnd() {
+  return act(() => {
+    list().props.onEndReached?.({ distanceFromEnd: 0 });
+  });
+}
+
+function pullToRefresh() {
+  const control = list().props.refreshControl;
+  expect(control.type).toBe(RefreshControl);
+  return act(() => {
+    control.props.onRefresh();
+  });
+}
+
+test('shows first-page loading and then finished rides in API order', async () => {
+  const page = deferredPage();
+  const loadPage = jest.fn(() => page.promise);
+  await render(<RideHistoryContainer as="rider" loadPage={loadPage} />);
+
+  expect(loadPage).toHaveBeenCalledWith('rider');
+  expect(screen.getByText('Loading rides…')).toBeOnTheScreen();
+  await act(() =>
+    page.resolve({
+      items: [completed, cancelled, unmatched],
+      nextCursor: null,
+    }),
+  );
+
+  expect(rowText('21 November 2026, 00:00')).toBeOnTheScreen();
+  expect(rowText('No driver found')).toBeOnTheScreen();
+  expect(
+    screen.getAllByLabelText(/៛$/).map(row => row.props.accessibilityLabel),
+  ).toEqual([
+    '21 November 2026, 00:00, Completed, Remork, 12,000 ៛',
+    '20 November 2026, 23:59, Cancelled, Motorbike, 12,000 ៛',
+    '20 November 2026, 23:59, No driver found, Bajaj, 12,000 ៛',
+  ]);
+});
+
+test('reads all four row fields as one accessible item without a button role', async () => {
+  await render(
+    <RideHistoryContainer as="rider" loadPage={async () => first} />,
+  );
+
+  const label = '21 November 2026, 00:00, Completed, Remork, 12,000 ៛';
+  const rows = screen.getAllByLabelText(label);
+  expect(rows).toHaveLength(1);
+  expect(rows[0]).toHaveProp('accessible', true);
+  expect(screen.queryByRole('button', { name: label })).toBeNull();
+});
+
+test('renders Khmer history in dark mode and can load the driver side', async () => {
+  jest.mocked(useColorScheme).mockReturnValue('dark');
+  const loadPage = jest.fn(async () => first);
+  await render(
+    <LanguageContext.Provider value="km">
+      <RideHistoryContainer as="driver" loadPage={loadPage} />
+    </LanguageContext.Provider>,
+  );
+
+  expect(loadPage).toHaveBeenCalledWith('driver');
+  expect(rowText('21 វិច្ឆិកា 2026, 00:00')).toBeOnTheScreen();
+  expect(rowText('រ៉ឺម៉ក')).toBeOnTheScreen();
+});
+
+test('loads the next cursor at the end and appends older rows', async () => {
+  const loadPage = jest
+    .fn()
+    .mockResolvedValueOnce(first)
+    .mockResolvedValueOnce(last);
+  await render(<RideHistoryContainer as="rider" loadPage={loadPage} />);
+  await reachListEnd();
+
+  expect(loadPage.mock.calls).toEqual([['rider'], ['rider', 'page-2']]);
+  expect(rowText('Completed')).toBeOnTheScreen();
+  expect(rowText('Cancelled')).toBeOnTheScreen();
+});
+
+test('does not request another page when nextCursor is null', async () => {
+  const loadPage = jest.fn(async () => last);
+  await render(<RideHistoryContainer as="rider" loadPage={loadPage} />);
+  await reachListEnd();
+
+  expect(loadPage.mock.calls).toEqual([['rider']]);
+});
+
+test('ignores a second end-reached event while the same cursor is loading', async () => {
+  const page = deferredPage();
+  const loadPage = jest
+    .fn()
+    .mockResolvedValueOnce(first)
+    .mockReturnValueOnce(page.promise);
+  await render(<RideHistoryContainer as="rider" loadPage={loadPage} />);
+  await reachListEnd();
+  await reachListEnd();
+
+  expect(loadPage.mock.calls).toEqual([['rider'], ['rider', 'page-2']]);
+  await act(() => page.resolve(last));
+  expect(rowText('Cancelled')).toBeOnTheScreen();
+});
+
+test('pulling to refresh starts at page one and replaces the rows', async () => {
+  const refreshed = deferredPage();
+  const loadPage = jest
+    .fn()
+    .mockResolvedValueOnce(first)
+    .mockResolvedValueOnce(last)
+    .mockReturnValueOnce(refreshed.promise);
+  await render(<RideHistoryContainer as="rider" loadPage={loadPage} />);
+  await reachListEnd();
+  await pullToRefresh();
+
+  expect(list().props.refreshControl.props.refreshing).toBe(true);
+  await act(() => refreshed.resolve({ items: [unmatched], nextCursor: null }));
+  expect(loadPage.mock.calls).toEqual([
+    ['rider'],
+    ['rider', 'page-2'],
+    ['rider'],
+  ]);
+  expect(list().props.refreshControl.props.refreshing).toBe(false);
+  expect(rowText('Completed')).toBeNull();
+  expect(rowText('Cancelled')).toBeNull();
+  expect(rowText('No driver found')).toBeOnTheScreen();
+});
+
+test.each([
+  [0, 'Offline'],
+  [500, 'Could not load your rides.'],
+])(
+  'keeps rows and retries refresh without a cursor after status %i',
+  async (status, message) => {
+    const refreshed = deferredPage();
+    const loadPage = jest
+      .fn()
+      .mockResolvedValueOnce(first)
+      .mockResolvedValueOnce({ ...last, nextCursor: 'page-3' })
+      .mockRejectedValueOnce(new ApiError(status, null))
+      .mockReturnValueOnce(refreshed.promise);
+    await render(<RideHistoryContainer as="rider" loadPage={loadPage} />);
+    await reachListEnd();
+    await pullToRefresh();
+
+    expect(rowText('Completed')).toBeOnTheScreen();
+    expect(rowText('Cancelled')).toBeOnTheScreen();
+    expect(screen.getByText(message)).toBeOnTheScreen();
+    expect(list().props.ListFooterComponent).toBeDefined();
+
+    await reachListEnd();
+    await fireEvent.press(retry());
+    expect(loadPage.mock.calls).toEqual([
+      ['rider'],
+      ['rider', 'page-2'],
+      ['rider'],
+      ['rider'],
+    ]);
+    expect(retry()).toBeBusy();
+    expect(retry()).toBeDisabled();
+    await act(() => refreshed.resolve(empty));
+    expect(screen.queryByText(message)).toBeNull();
+    expect(screen.getByText('No rides yet')).toBeOnTheScreen();
+  },
+);
+
+test('keeps rows visible while refresh is pending', async () => {
+  const refreshed = deferredPage();
+  const loadPage = jest
+    .fn(() => refreshed.promise)
+    .mockResolvedValueOnce(first);
+  await render(<RideHistoryContainer as="rider" loadPage={loadPage} />);
+
+  await pullToRefresh();
+
+  expect(rowText('Completed')).toBeOnTheScreen();
+  await act(() => refreshed.resolve(empty));
+});
+
+test('hides the empty title while refreshing an empty list', async () => {
+  const refreshed = deferredPage();
+  const loadPage = jest
+    .fn(() => refreshed.promise)
+    .mockResolvedValueOnce(empty);
+  await render(<RideHistoryContainer as="rider" loadPage={loadPage} />);
+  expect(screen.getByText('No rides yet')).toBeOnTheScreen();
+
+  await pullToRefresh();
+
+  expect(screen.queryByText('No rides yet')).toBeNull();
+  await act(() => refreshed.resolve(empty));
+  expect(screen.getByText('No rides yet')).toBeOnTheScreen();
+});
+
+test('ignores pull to refresh while the first page is loading', async () => {
+  const page = deferredPage();
+  const loadPage = jest.fn(() => page.promise);
+  await render(<RideHistoryContainer as="rider" loadPage={loadPage} />);
+
+  await pullToRefresh();
+
+  expect(loadPage).toHaveBeenCalledTimes(1);
+  await act(() => page.resolve(first));
+});
+
+test('ignores pull to refresh while another refresh is in flight', async () => {
+  const page = deferredPage();
+  const loadPage = jest.fn(() => page.promise).mockResolvedValueOnce(first);
+  await render(<RideHistoryContainer as="rider" loadPage={loadPage} />);
+
+  await pullToRefresh();
+  expect(list().props.refreshControl.props.refreshing).toBe(true);
+  await pullToRefresh();
+
+  expect(loadPage).toHaveBeenCalledTimes(2);
+  await act(() => page.resolve(first));
+});
+
+test('a refresh ignores the old page and can request the same cursor after it settles', async () => {
+  const oldPage = deferredPage();
+  const loadPage = jest
+    .fn()
+    .mockResolvedValueOnce(first)
+    .mockReturnValueOnce(oldPage.promise)
+    .mockResolvedValueOnce({ items: [unmatched], nextCursor: 'page-2' })
+    .mockResolvedValueOnce({ items: [completed], nextCursor: null });
+  await render(<RideHistoryContainer as="rider" loadPage={loadPage} />);
+  await reachListEnd();
+  await pullToRefresh();
+  expect(rowText('No driver found')).toBeOnTheScreen();
+  await reachListEnd();
+
+  expect(loadPage.mock.calls).toEqual([
+    ['rider'],
+    ['rider', 'page-2'],
+    ['rider'],
+  ]);
+  await act(() => oldPage.resolve(last));
+  expect(loadPage).toHaveBeenLastCalledWith('rider', 'page-2');
+  expect(loadPage).toHaveBeenCalledTimes(4);
+  expect(rowText('Cancelled')).toBeNull();
+  expect(rowText('Completed')).toBeOnTheScreen();
+});
+
+test('shows an empty title and one line when there are no rides', async () => {
+  await render(
+    <RideHistoryContainer as="rider" loadPage={async () => empty} />,
+  );
+
+  expect(screen.getByText('No rides yet')).toBeOnTheScreen();
+  expect(
+    screen.getByText('Finished rides will appear here.'),
+  ).toBeOnTheScreen();
+});
+
+test('ignores the pending rider response after switching to driver history', async () => {
+  const rider = deferredPage();
+  const driver = deferredPage();
+  const loadPage = jest
+    .fn()
+    .mockReturnValueOnce(rider.promise)
+    .mockReturnValueOnce(driver.promise);
+  const { rerender } = await render(
+    <RideHistoryContainer as="rider" loadPage={loadPage} />,
+  );
+
+  await rerender(<RideHistoryContainer as="driver" loadPage={loadPage} />);
+  expect(loadPage.mock.calls).toEqual([['rider'], ['driver']]);
+  await act(() => rider.resolve(first));
+  expect(rowText('Completed')).toBeNull();
+
+  await act(() => driver.resolve(last));
+  expect(rowText('Cancelled')).toBeOnTheScreen();
+});
+
+test.each([
+  [500, 'Could not load your rides.'],
+  [0, 'Offline'],
+])(
+  'shows first-page failure for status %i and retries from the start',
+  async (status, message) => {
+    const page = deferredPage();
+    const loadPage = jest
+      .fn()
+      .mockRejectedValueOnce(new ApiError(status, null))
+      .mockReturnValueOnce(page.promise);
+    await render(<RideHistoryContainer as="rider" loadPage={loadPage} />);
+
+    expect(screen.getByText(message)).toBeOnTheScreen();
+    await fireEvent.press(retry());
+    expect(retry()).toBeBusy();
+    expect(retry()).toBeDisabled();
+    await fireEvent.press(retry());
+    expect(loadPage.mock.calls).toEqual([['rider'], ['rider']]);
+    await act(() => page.resolve(first));
+    expect(screen.queryByText(message)).toBeNull();
+    expect(rowText('Completed')).toBeOnTheScreen();
+  },
+);
+
+test('keeps rows on a next-page failure and retries only the failed cursor', async () => {
+  const page = deferredPage();
+  const loadPage = jest
+    .fn()
+    .mockResolvedValueOnce(first)
+    .mockRejectedValueOnce(new ApiError(500, null))
+    .mockReturnValueOnce(page.promise);
+  await render(<RideHistoryContainer as="rider" loadPage={loadPage} />);
+  await reachListEnd();
+
+  expect(rowText('Completed')).toBeOnTheScreen();
+  expect(screen.getByText('Could not load more rides.')).toBeOnTheScreen();
+  await reachListEnd();
+  expect(loadPage).toHaveBeenCalledTimes(2);
+
+  await fireEvent.press(retry());
+  expect(retry()).toBeBusy();
+  expect(retry()).toBeDisabled();
+  await fireEvent.press(retry());
+  expect(loadPage.mock.calls).toEqual([
+    ['rider'],
+    ['rider', 'page-2'],
+    ['rider', 'page-2'],
+  ]);
+  await act(() => page.resolve(last));
+  expect(screen.queryByRole('button', { name: 'Try again' })).toBeNull();
+  expect(rowText('Completed')).toBeOnTheScreen();
+  expect(rowText('Cancelled')).toBeOnTheScreen();
+});
+
+test('shows Offline in the footer when the next page fails with status 0', async () => {
+  const loadPage = jest
+    .fn()
+    .mockResolvedValueOnce(first)
+    .mockRejectedValueOnce(new ApiError(0, null));
+  await render(<RideHistoryContainer as="rider" loadPage={loadPage} />);
+
+  await reachListEnd();
+
+  expect(rowText('Completed')).toBeOnTheScreen();
+  expect(screen.getByText('Offline')).toBeOnTheScreen();
+  expect(list().props.ListFooterComponent).toBeDefined();
+  expect(retry()).toBeEnabled();
+});
+
+test('shows the loading-more progressbar while page two is pending', async () => {
+  const page = deferredPage();
+  const loadPage = jest.fn(() => page.promise).mockResolvedValueOnce(first);
+  await render(<RideHistoryContainer as="rider" loadPage={loadPage} />);
+
+  await reachListEnd();
+
+  const progressbar = () =>
+    screen.queryByRole('progressbar', { name: 'Loading rides…' });
+  expect(progressbar()).toBeOnTheScreen();
+  await act(() => page.resolve(last));
+  expect(progressbar()).toBeNull();
+});

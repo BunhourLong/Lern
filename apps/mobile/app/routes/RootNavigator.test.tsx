@@ -59,6 +59,7 @@ function setup(
   const requestOtp = jest
     .fn<Promise<undefined>, [string]>()
     .mockResolvedValue(undefined);
+  const rideHistory = jest.fn(async () => ({ items: [], nextCursor: null }));
   const signIn = jest
     .fn<Promise<void>, [string, string]>()
     .mockResolvedValue(undefined);
@@ -83,7 +84,7 @@ function setup(
         () => 'en-US',
       ),
     },
-    api: { requestOtp },
+    api: { requestOtp, rideHistory },
     setOnline: jest.fn(),
     refreshAvailability: jest.fn(),
     accept: jest.fn(),
@@ -124,6 +125,19 @@ function setup(
     signIn,
   };
 }
+
+test('opens rider history from Activity through the injected API', async () => {
+  const { core, session, appConfig, navigator } = setup();
+  session.getState().signedIn(me('rider'));
+  appConfig.getState().setGate({ status: 'ok' });
+  await render(navigator);
+  expect(core.api.rideHistory).not.toHaveBeenCalled();
+
+  await fireEvent.press(screen.getByRole('tab', { name: 'Activity' }));
+
+  expect(core.api.rideHistory).toHaveBeenCalledWith('rider');
+  expect(screen.getByText('No rides yet')).toBeOnTheScreen();
+});
 
 test('wires the driver Home toggle to the injected permission and core action', async () => {
   const { core, session, appConfig, navigator, requestLocationPermission } =
@@ -509,7 +523,7 @@ test.each([
 test.each([
   { role: 'rider', middle: 'Activity' },
   { role: 'driver', middle: 'Earnings' },
-] as const)('opens each $role tab placeholder', async ({ role, middle }) => {
+] as const)('opens each $role tab', async ({ role, middle }) => {
   const { session, appConfig, navigator } = setup();
   session.getState().signedIn(me(role));
   appConfig.getState().setGate({ status: 'ok' });
@@ -519,6 +533,8 @@ test.each([
     await fireEvent.press(screen.getByRole('tab', { name }));
     expect(screen.getByRole('header', { name })).toBeOnTheScreen();
     if (name === 'Account') expect(appLockSwitch()).not.toBeChecked();
+    else if (name === 'Activity')
+      expect(screen.getByText('No rides yet')).toBeOnTheScreen();
     else expect(screen.getByText('Coming soon.')).toBeOnTheScreen();
   }
 });

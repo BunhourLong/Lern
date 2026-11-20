@@ -8,9 +8,11 @@ import { useInteraction } from '../hooks/use-interaction';
 import { useT } from '../i18n';
 import DriverStatusContainer from '../screens/DriverStatus/DriverStatusContainer';
 import type { DriverStatusActions } from '../screens/DriverStatus/DriverStatusContainer';
+import RideHistoryContainer from '../screens/RideHistory/RideHistoryContainer';
 import RouteMessageContainer from '../screens/RouteMessage/RouteMessageContainer';
 import SettingsContainer from '../screens/Settings/SettingsContainer';
 import type { SettingsActions } from '../screens/Settings/SettingsContainer';
+import type { Api } from '../services/api.service';
 import { TabBar } from './TabBar';
 
 type Role = 'rider' | 'driver';
@@ -39,12 +41,14 @@ const tabs = isLiquidGlassAvailable()
 
 export function RoleTabs({
   role,
+  loadRideHistory,
   driverStatus,
   settings,
   onApply,
   onDebug,
 }: {
   role: Role;
+  loadRideHistory: Api['rideHistory'];
   driverStatus: DriverStatusActions;
   settings: SettingsActions;
   onApply: () => void;
@@ -68,6 +72,14 @@ export function RoleTabs({
         <DriverStatusContainer
           {...driverStatus}
           onDebug={onDebug}
+          edges={screenEdges}
+        />
+      );
+    if (name === 'activity')
+      return (
+        <RideHistoryContainer
+          as="rider"
+          loadPage={loadRideHistory}
           edges={screenEdges}
         />
       );

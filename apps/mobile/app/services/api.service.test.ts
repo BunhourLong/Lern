@@ -128,6 +128,54 @@ it('registers this phone for pushes, with a key, and accepts the empty 204', asy
   ).toBe(true);
 });
 
+it('gets authenticated ride history for either role and URL-encodes the cursor', async () => {
+  const cursor = 'before+this/ride=&';
+  const first = {
+    items: [
+      { ...ride, status: 'completed', createdAt: '2026-11-20T17:00:00.000Z' },
+    ],
+    nextCursor: cursor,
+  };
+  const last = { items: [], nextCursor: null };
+  const s = server(
+    { status: 200, body: tokens(1) },
+    { status: 200, body: first },
+    { status: 200, body: last },
+    { status: 200, body: last },
+  );
+  const { api: client } = api(s);
+  await client.verifyOtp('+85512345678', '000000');
+
+  await expect(client.rideHistory('rider')).resolves.toEqual(first);
+  await expect(client.rideHistory('rider', cursor)).resolves.toEqual(last);
+  await expect(client.rideHistory('driver')).resolves.toEqual(last);
+  expect(
+    s.calls.slice(1).map(({ method, path, headers }) => [
+      method,
+      path,
+      headers.authorization,
+    ]),
+  ).toEqual([
+    ['GET', '/rides?as=rider', 'Bearer access-1'],
+    [
+      'GET',
+      '/rides?as=rider&cursor=before%2Bthis%2Fride%3D%26',
+      'Bearer access-1',
+    ],
+    ['GET', '/rides?as=driver', 'Bearer access-1'],
+  ]);
+});
+
+it('rejects a ride history item without its timestamp', async () => {
+  const s = server({ status: 200, body: { items: [ride], nextCursor: null } });
+  const { api: client } = api(s);
+
+  await expect(client.rideHistory('rider')).rejects.toMatchObject({
+    status: 200,
+    body: { error: 'BAD_RESPONSE' },
+  });
+});
+
 it('posts the driver application with a key and validates the returned profile', async () => {
   const input = { vehicleType: 'moto', plate: 'PP 1' } as const;
   const profile = {

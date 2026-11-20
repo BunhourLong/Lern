@@ -35,6 +35,9 @@ jest.mock('../app/boot/app-core', () => {
   );
   return {
     core: {
+      api: {
+        rideHistory: jest.fn(async () => ({ items: [], nextCursor: null })),
+      },
       interruptPinCheck: jest.fn(),
       refreshAvailability: jest.fn(),
       setOnline: jest.fn(),

@@ -42,7 +42,7 @@ type Props = Pick<
         | 'activeRide'
         | 'language'
       >;
-      api: Pick<Core['api'], 'requestOtp'>;
+      api: Pick<Core['api'], 'requestOtp' | 'rideHistory'>;
       signIn: Core['signIn'];
       becomeDriver: Core['becomeDriver'];
     };
@@ -179,6 +179,7 @@ export function RootNavigator({
               {({ navigation }) => (
                 <RoleTabs
                   role={route}
+                  loadRideHistory={core.api.rideHistory}
                   driverStatus={{
                     driverMode: core.stores.driverMode,
                     connection: core.stores.connection,

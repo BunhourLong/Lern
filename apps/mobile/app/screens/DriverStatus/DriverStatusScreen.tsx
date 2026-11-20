@@ -10,9 +10,10 @@ import { Banner } from '../../components/Banner';
 import { Button } from '../../components/Button';
 import { Text } from '../../components/Text';
 import { useT, type StringKey } from '../../i18n';
+import { formatFare } from '../../utils/fare';
 import RouteMessageScreen from '../RouteMessage/RouteMessageScreen';
 import { OfferCard } from './components/OfferCard';
-import { formatOfferDistance, formatOfferFare } from './offer-format';
+import { formatOfferDistance } from './offer-format';
 
 export type OfferAction = 'accept' | 'decline';
 
@@ -127,7 +128,7 @@ export default function DriverStatusScreen({
                   distance: formatOfferDistance(offer.details.distanceM, t),
                 }),
                 fare: t('driverOffer.fare', {
-                  fare: formatOfferFare(offer.details.fare, t),
+                  fare: formatFare(offer.details.fare, t),
                 }),
                 vehicle: t('driverOffer.vehicle', {
                   vehicle: t(`driverApply.${offer.details.vehicleType}`),

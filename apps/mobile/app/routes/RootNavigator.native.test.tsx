@@ -50,7 +50,10 @@ function renderRiderTabs(debug: ReactNode = null) {
             () => 'en-US',
           ),
         },
-        api: { requestOtp: jest.fn() },
+        api: {
+          requestOtp: jest.fn(),
+          rideHistory: jest.fn(async () => ({ items: [], nextCursor: null })),
+        },
         signIn: jest.fn(),
         setOnline: jest.fn(),
         refreshAvailability: jest.fn(),
@@ -132,5 +135,6 @@ test('opens Activity when the native tabs host reports its selection', async () 
   await fireEvent(host, 'tabSelected', { nativeEvent: selection });
 
   expect(screen.getByRole('header', { name: 'Activity' })).toBeOnTheScreen();
+  expect(screen.getByText('No rides yet')).toBeOnTheScreen();
   expect(screen.queryByRole('header', { name: 'Rider home' })).toBeNull();
 });
