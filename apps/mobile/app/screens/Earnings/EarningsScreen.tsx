@@ -64,7 +64,7 @@ export default function EarningsScreen({
     : ['driver'];
 
   return (
-    <Screen edges={edges}>
+    <Screen edges={edges} padded={false}>
       <ScrollView
         testID="earnings-scroll"
         contentContainerStyle={s.content}
@@ -147,10 +147,8 @@ export default function EarningsScreen({
                 by === 'week'
                   ? t('earnings.weekOf', { date: dayMonth })
                   : dayMonth;
-              const rides = t(
-                bucket.rides === 1
-                  ? 'earnings.ride.one'
-                  : 'earnings.ride.other',
+              const trips = t(
+                bucket.rides === 1 ? 'earnings.trip.one' : 'earnings.trip.other',
                 { count: bucket.rides },
               );
               const amount = formatFare(bucket.earnings, t);
@@ -162,7 +160,7 @@ export default function EarningsScreen({
               });
               const label = [
                 date,
-                rides,
+                trips,
                 t('earnings.amount', { amount }),
                 fare,
                 commission,
@@ -182,7 +180,7 @@ export default function EarningsScreen({
                     <View style={s.bucketTop}>
                       <View style={s.bucketDate}>
                         <Text role="bodyStrong">{date}</Text>
-                        <Text tone="muted">{rides}</Text>
+                        <Text tone="muted">{trips}</Text>
                       </View>
                       <Text role="bodyStrong" style={s.amount}>
                         {amount}
@@ -216,10 +214,11 @@ export default function EarningsScreen({
 }
 
 const useStyles = makeStyles(t => ({
-  content: { gap: spacing.md },
-  tabs: { flexDirection: 'row', gap: spacing.sm },
+  content: { gap: spacing.md, padding: spacing.md },
+  tabs: { flexDirection: 'row', flexWrap: 'wrap', gap: spacing.sm },
   tab: {
-    flex: 1,
+    flexGrow: 1,
+    flexBasis: 'auto',
     justifyContent: 'center',
     minHeight: touch.min,
     minWidth: touch.min,
