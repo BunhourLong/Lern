@@ -3,7 +3,14 @@ import { CommonActions } from '@react-navigation/native';
 import { Image, Pressable, StyleSheet } from 'react-native';
 import type { ImageSourcePropType } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { iconSize, makeStyles, opacity, spacing, touch } from '@theme';
+import {
+  fonts,
+  iconSize,
+  makeStyles,
+  opacity,
+  spacing,
+  touch,
+} from '@theme';
 import { Text } from '../components/Text';
 
 type Props = Pick<BottomTabBarProps, 'state' | 'descriptors' | 'navigation'> & {
@@ -60,6 +67,7 @@ export function TabBar({ state, descriptors, navigation, icons }: Props) {
               tone={selected ? 'primary' : 'muted'}
               centered
               maxFontSizeMultiplier={2}
+              style={selected && styles.selectedLabel}
             >
               {label}
             </Text>
@@ -90,5 +98,6 @@ const useStyles = makeStyles(t => ({
   icon: { width: iconSize, height: iconSize },
   selected: { tintColor: t.colors.primary },
   unselected: { tintColor: t.colors.textMuted },
+  selectedLabel: { fontFamily: fonts.semiBold },
   pressed: { opacity: opacity.pressed },
 }));
