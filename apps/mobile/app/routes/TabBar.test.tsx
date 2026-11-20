@@ -72,6 +72,13 @@ test('top-aligns every tab so the icons share a line when a label wraps', async 
   }
 });
 
+test('caps the tab label size so labels do not break mid-word at large text', async () => {
+  await setup();
+  for (const name of ['Home', 'Account']) {
+    expect(screen.getByText(name)).toHaveProp('maxFontSizeMultiplier', 2);
+  }
+});
+
 test('applies the bottom safe-area inset to the tab bar', async () => {
   await setup();
   expect(screen.root?.props.edges).toHaveProperty('bottom', 'additive');
