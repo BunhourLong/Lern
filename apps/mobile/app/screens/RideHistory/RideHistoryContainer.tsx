@@ -114,6 +114,7 @@ export default function RideHistoryContainer({
   const refreshError = page?.items.length ? firstError : undefined;
   return (
     <RideHistoryScreen
+      as={as}
       edges={edges}
       showTitle={showTitle}
       items={page?.items}

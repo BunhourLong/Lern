@@ -6,8 +6,8 @@ import {
   screen,
   within,
 } from '@testing-library/react-native';
-import { RefreshControl, useColorScheme } from 'react-native';
-import { touch } from '@theme';
+import { RefreshControl, StyleSheet, useColorScheme } from 'react-native';
+import { spacing, touch } from '@theme';
 import { InteractionContext } from '../../hooks/use-interaction';
 import { LanguageContext } from '../../i18n';
 import { ApiError } from '../../services/api.service';
@@ -49,6 +49,12 @@ const first = { items: [completed], nextCursor: 'page-2' };
 const last = { items: [cancelled, unmatched], nextCursor: null };
 const empty = { items: [], nextCursor: null };
 const list = () => screen.getByTestId('ride-history-list');
+// Screen's wrapper View: the first host View above the list.
+const screenWrapper = () => {
+  let node = list().parent;
+  while (node && node.type !== 'View') node = node.parent;
+  return node;
+};
 const retry = () => screen.getByRole('button', { name: 'Try again' });
 const rowText = (text: string) =>
   screen.queryByText(text, { includeHiddenElements: true });
@@ -383,15 +389,32 @@ test('a refresh ignores the old page and can request the same cursor after it se
   expect(rowText('Completed')).toBeOnTheScreen();
 });
 
-test('shows an empty title and one line when there are no rides', async () => {
+test.each([
+  ['rider', 'No rides yet', 'Finished rides will appear here.'],
+  ['driver', 'No trips yet', 'Finished trips will appear here.'],
+] as const)(
+  'shows the %s empty title and one line when there is no history',
+  async (as, title, body) => {
+    await render(
+      <RideHistoryContainer as={as} loadPage={async () => empty} />,
+    );
+
+    expect(screen.getByText(title)).toBeOnTheScreen();
+    expect(screen.getByText(body)).toBeOnTheScreen();
+  },
+);
+
+test('keeps the list edge to edge and puts the inset on its content', async () => {
   await render(
-    <RideHistoryContainer as="rider" loadPage={async () => empty} />,
+    <RideHistoryContainer as="rider" loadPage={async () => first} />,
   );
 
-  expect(screen.getByText('No rides yet')).toBeOnTheScreen();
   expect(
-    screen.getByText('Finished rides will appear here.'),
-  ).toBeOnTheScreen();
+    StyleSheet.flatten(list().props.contentContainerStyle),
+  ).toMatchObject({ padding: spacing.md });
+  const wrapper = StyleSheet.flatten(screenWrapper()?.props.style);
+  expect(wrapper).toMatchObject({ flex: 1 });
+  expect(wrapper).not.toHaveProperty('padding');
 });
 
 test('ignores the pending rider response after switching to driver history', async () => {

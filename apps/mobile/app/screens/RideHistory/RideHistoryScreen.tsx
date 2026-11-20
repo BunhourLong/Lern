@@ -1,4 +1,4 @@
-import type { RideHistoryItem } from '@lern/contracts';
+import type { RideHistoryItem, RideHistoryQuery } from '@lern/contracts';
 import {
   ActivityIndicator,
   FlatList,
@@ -20,6 +20,7 @@ import { formatPhnomPenhDateTime } from '../../utils/phnom-penh-date-time';
 export type PageError = 'offline' | 'error';
 
 type Props = {
+  as: RideHistoryQuery['as'];
   edges?: Edge[];
   showTitle?: boolean;
   items?: RideHistoryItem[];
@@ -37,6 +38,7 @@ type Props = {
 };
 
 export default function RideHistoryScreen({
+  as,
   edges,
   showTitle = true,
   items,
@@ -64,10 +66,11 @@ export default function RideHistoryScreen({
     : 'rideHistory.moreError';
 
   return (
-    <Screen edges={edges}>
+    <Screen edges={edges} padded={false}>
       <FlatList
         testID="ride-history-list"
         data={items}
+        contentContainerStyle={s.content}
         keyExtractor={item => item.id}
         contentInsetAdjustmentBehavior="automatic"
         alwaysBounceVertical
@@ -108,8 +111,10 @@ export default function RideHistoryScreen({
             </View>
           ) : !refreshing ? (
             <View style={s.message}>
-              <Text role="bodyStrong">{t('rideHistory.empty.title')}</Text>
-              <Text tone="muted">{t('rideHistory.empty.body')}</Text>
+              <Text role="bodyStrong">
+                {t(`rideHistory.empty.title.${as}`)}
+              </Text>
+              <Text tone="muted">{t(`rideHistory.empty.body.${as}`)}</Text>
             </View>
           ) : undefined
         }
@@ -196,6 +201,7 @@ export default function RideHistoryScreen({
 }
 
 const useStyles = makeStyles(t => ({
+  content: { padding: spacing.md },
   message: {
     paddingVertical: spacing.md,
     gap: spacing.xs,

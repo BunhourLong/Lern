@@ -8,10 +8,12 @@ export function Screen({
   children,
   scroll,
   edges,
+  padded = true,
 }: {
   children: ReactNode;
   scroll?: boolean;
   edges?: Edge[];
+  padded?: boolean;
 }) {
   const styles = useStyles();
 
@@ -27,7 +29,9 @@ export function Screen({
           {children}
         </ScrollView>
       ) : (
-        <View style={[styles.fill, styles.content]}>{children}</View>
+        <View style={padded ? [styles.fill, styles.content] : styles.fill}>
+          {children}
+        </View>
       )}
     </SafeAreaView>
   );

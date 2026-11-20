@@ -36,6 +36,19 @@ test.each(['light', 'dark'] as const)(
   },
 );
 
+test('padded={false} drops the inset so a child scroller can draw its bar at the edge', async () => {
+  await render(
+    <Screen padded={false}>
+      <Text>Ride screen</Text>
+    </Screen>,
+  );
+  const content = screen.getByText('Ride screen').parent;
+  expect(StyleSheet.flatten(content?.props.style)).toMatchObject({ flex: 1 });
+  expect(StyleSheet.flatten(content?.props.style)).not.toHaveProperty(
+    'padding',
+  );
+});
+
 test('uses the SafeAreaView default when edges are omitted', async () => {
   await render(
     <Screen>

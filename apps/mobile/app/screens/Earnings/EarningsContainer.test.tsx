@@ -1,6 +1,10 @@
 import type { Earnings } from '@lern/contracts';
 import { act, fireEvent, render, screen } from '@testing-library/react-native';
-import { RefreshControl, useColorScheme } from 'react-native';
+import {
+  RefreshControl,
+  StyleSheet,
+  useColorScheme,
+} from 'react-native';
 import { spacing, themes } from '@theme';
 import { InteractionContext } from '../../hooks/use-interaction';
 import { LanguageContext } from '../../i18n';
@@ -31,13 +35,19 @@ const first: Earnings = {
 };
 const empty: Earnings = { buckets: [] };
 const earnedLabel =
-  '20 November, 1 ride, Earnings 24,900 ៛, Fare 30,000 ៛, Commission 5,100 ៛';
+  '20 November, 1 trip, Earnings 24,900 ៛, Fare 30,000 ៛, Commission 5,100 ៛';
 const zeroLabel =
-  /^\d+ November, 0 rides, Earnings 0 ៛, Fare 0 ៛, Commission 0 ៛$/;
+  /^\d+ November, 0 trips, Earnings 0 ៛, Fare 0 ៛, Commission 0 ៛$/;
 const tab = (name: string) => screen.getByRole('tab', { name });
 const button = (name: string) => screen.getByRole('button', { name });
 const retry = () => button('Try again');
 const scroll = () => screen.getByTestId('earnings-scroll');
+// Screen's wrapper View: the first host View above the scroller.
+const screenWrapper = () => {
+  let node = scroll().parent;
+  while (node && node.type !== 'View') node = node.parent;
+  return node;
+};
 
 beforeEach(() => jest.mocked(useColorScheme).mockReturnValue('light'));
 
@@ -54,6 +64,37 @@ function pullToRefresh() {
     control.props.onRefresh();
   });
 }
+
+test('wraps the period tabs so a long label stays on one line and the scroller keeps its own inset', async () => {
+  await render(
+    <EarningsContainer
+      loadEarnings={async () => empty}
+      showRiderHistory={false}
+      onOpenHistory={jest.fn()}
+      now={now}
+    />,
+  );
+
+  const [tablist] = screen.container.queryAll(
+    node =>
+      node.type === 'View' && node.props.accessibilityRole === 'tablist',
+  );
+  expect(StyleSheet.flatten(tablist.props.style)).toMatchObject({
+    flexWrap: 'wrap',
+  });
+  for (const name of ['Day', 'Week']) {
+    expect(StyleSheet.flatten(tab(name).props.style)).toMatchObject({
+      flexGrow: 1,
+      flexBasis: 'auto',
+    });
+  }
+  expect(
+    StyleSheet.flatten(scroll().props.contentContainerStyle),
+  ).toMatchObject({ padding: spacing.md, gap: spacing.md });
+  const wrapper = StyleSheet.flatten(screenWrapper()?.props.style);
+  expect(wrapper).toMatchObject({ flex: 1 });
+  expect(wrapper).not.toHaveProperty('padding');
+});
 
 test('loads the injected Phnom Penh day range and exposes each bucket as one labelled element', async () => {
   const pending = deferredEarnings();
@@ -107,10 +148,10 @@ test('switches to Week, drops a late Day result, and reads the clock once per lo
   expect(loadEarnings).toHaveBeenLastCalledWith(weekQuery);
   expect(tab('Week')).toBeSelected();
   expect(tab('Day')).not.toBeSelected();
-  expect(screen.getAllByLabelText(/^Week of .*0 rides/)).toHaveLength(8);
+  expect(screen.getAllByLabelText(/^Week of .*0 trips/)).toHaveLength(8);
   await act(() => day.resolve(first));
   expect(screen.queryByLabelText(earnedLabel)).toBeNull();
-  expect(screen.getAllByLabelText(/^Week of .*0 rides/)).toHaveLength(8);
+  expect(screen.getAllByLabelText(/^Week of .*0 trips/)).toHaveLength(8);
   await fireEvent.press(tab('Week'));
   expect(clock).toHaveBeenCalledTimes(2);
 });
@@ -214,7 +255,7 @@ test('a mode switch drops a late refresh error', async () => {
   await act(() => reject(new ApiError(0, null)));
 
   expect(screen.queryByText('Offline')).toBeNull();
-  expect(screen.getAllByLabelText(/^Week of .*0 rides/)).toHaveLength(8);
+  expect(screen.getAllByLabelText(/^Week of .*0 trips/)).toHaveLength(8);
 });
 
 test('a refresh replaces an in-flight load and uses the new Phnom Penh date', async () => {
@@ -242,7 +283,7 @@ test('a refresh replaces an in-flight load and uses the new Phnom Penh date', as
   await act(() => old.resolve(first));
 
   expect(screen.queryByLabelText(earnedLabel)).toBeNull();
-  expect(screen.getByLabelText(/^22 November, 0 rides/)).toBeOnTheScreen();
+  expect(screen.getByLabelText(/^22 November, 0 trips/)).toBeOnTheScreen();
 });
 
 test.each([false, true])(
