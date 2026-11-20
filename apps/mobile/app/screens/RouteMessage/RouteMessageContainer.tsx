@@ -9,8 +9,7 @@ import RouteMessageScreen from './RouteMessageScreen';
 type MessageRoute =
   | Exclude<RootRoute, 'login' | 'driver'>
   | 'activity'
-  | 'earnings'
-  | 'account';
+  | 'earnings';
 
 type Props = {
   route: MessageRoute;
@@ -28,7 +27,6 @@ const messages = {
   rider: { title: 'route.rider.title' },
   activity: { title: 'tab.activity', body: 'tab.comingSoon' },
   earnings: { title: 'tab.earnings', body: 'tab.comingSoon' },
-  account: { title: 'tab.account', body: 'tab.comingSoon' },
 } satisfies Record<
   Exclude<MessageRoute, 'loading'>,
   { title: StringKey; body?: StringKey }

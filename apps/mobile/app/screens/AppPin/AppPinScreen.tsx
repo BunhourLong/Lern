@@ -6,7 +6,7 @@ import { Text } from '../../components/Text';
 import { TextField } from '../../components/TextField';
 import { useT } from '../../i18n';
 
-export type PinMode = 'unlock' | 'enroll' | 'confirm';
+export type PinMode = 'unlock' | 'enroll' | 'confirm' | 'disable';
 
 type Props = {
   mode: PinMode;

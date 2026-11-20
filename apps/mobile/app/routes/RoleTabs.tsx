@@ -9,7 +9,8 @@ import { useT } from '../i18n';
 import DriverStatusContainer from '../screens/DriverStatus/DriverStatusContainer';
 import type { DriverStatusActions } from '../screens/DriverStatus/DriverStatusContainer';
 import RouteMessageContainer from '../screens/RouteMessage/RouteMessageContainer';
-import RouteMessageScreen from '../screens/RouteMessage/RouteMessageScreen';
+import SettingsContainer from '../screens/Settings/SettingsContainer';
+import type { SettingsActions } from '../screens/Settings/SettingsContainer';
 import { TabBar } from './TabBar';
 
 type Role = 'rider' | 'driver';
@@ -39,15 +40,15 @@ const tabs = isLiquidGlassAvailable()
 export function RoleTabs({
   role,
   driverStatus,
+  settings,
   onApply,
   onDebug,
-  onEnroll,
 }: {
   role: Role;
   driverStatus: DriverStatusActions;
+  settings: SettingsActions;
   onApply: () => void;
   onDebug?: () => void;
-  onEnroll?: () => void;
 }) {
   const t = useT();
   const names = tabsByRole[role];
@@ -56,18 +57,10 @@ export function RoleTabs({
   const renderTab = (name: TabName) => {
     if (name === 'account')
       return (
-        <RouteMessageScreen
+        <SettingsContainer
+          {...settings}
           edges={screenEdges}
-          title={t('tab.account')}
-          body={onEnroll ? undefined : t('pin.enabled')}
-          primaryAction={
-            role === 'rider'
-              ? { label: t('driverApply.title'), onPress: onApply }
-              : undefined
-          }
-          secondaryAction={
-            onEnroll && { label: t('pin.title.enroll'), onPress: onEnroll }
-          }
+          onApply={role === 'rider' ? onApply : undefined}
         />
       );
     if (name === 'home' && role === 'driver')

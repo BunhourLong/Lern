@@ -15,7 +15,6 @@ type Props = { edges?: Edge[]; secondaryAction?: Action } & (
       body?: string;
       children?: ReactNode;
       updateAction?: Action & { loading: boolean; error?: string };
-      primaryAction?: Action;
     }
 );
 
@@ -48,7 +47,7 @@ export default function RouteMessageScreen(props: Props) {
     );
   }
 
-  const { title, body, updateAction, primaryAction } = props;
+  const { title, body, updateAction } = props;
   return (
     <Screen scroll edges={props.edges}>
       <View style={styles.message}>
@@ -67,9 +66,6 @@ export default function RouteMessageScreen(props: Props) {
               </Text>
             )}
           </>
-        )}
-        {primaryAction && (
-          <Button label={primaryAction.label} onPress={primaryAction.onPress} />
         )}
         {props.children}
         {secondaryButton}
