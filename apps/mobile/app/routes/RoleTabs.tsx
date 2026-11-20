@@ -1,3 +1,4 @@
+import type { RideHistoryQuery } from '@lern/contracts';
 import { createBottomTabNavigator } from '@react-navigation/bottom-tabs';
 import type { BottomTabBarProps } from '@react-navigation/bottom-tabs';
 import { createNativeBottomTabNavigator } from '@react-navigation/bottom-tabs/unstable';
@@ -9,11 +10,11 @@ import { useInteraction } from '../hooks/use-interaction';
 import { useT } from '../i18n';
 import DriverStatusContainer from '../screens/DriverStatus/DriverStatusContainer';
 import type { DriverStatusActions } from '../screens/DriverStatus/DriverStatusContainer';
+import EarningsContainer from '../screens/Earnings/EarningsContainer';
 import RiderBookingContainer, {
   type RiderBookingActions,
 } from '../screens/RiderBooking/RiderBookingContainer';
 import RideHistoryContainer from '../screens/RideHistory/RideHistoryContainer';
-import RouteMessageContainer from '../screens/RouteMessage/RouteMessageContainer';
 import SettingsContainer from '../screens/Settings/SettingsContainer';
 import type { SettingsActions } from '../screens/Settings/SettingsContainer';
 import type { Api } from '../services/api.service';
@@ -46,6 +47,9 @@ const tabs = isLiquidGlassAvailable()
 export function RoleTabs({
   role,
   loadRideHistory,
+  loadEarnings,
+  showRiderHistory,
+  onOpenHistory,
   driverStatus,
   riderBooking,
   onOpenRideMap,
@@ -56,6 +60,9 @@ export function RoleTabs({
 }: {
   role: Role;
   loadRideHistory: Api['rideHistory'];
+  loadEarnings: Api['earnings'];
+  showRiderHistory: boolean;
+  onOpenHistory: (as: RideHistoryQuery['as']) => void;
   driverStatus: DriverStatusActions;
   riderBooking: Omit<RiderBookingActions, 'onOpenMap'>;
   onOpenRideMap?: () => void;
@@ -103,7 +110,14 @@ export function RoleTabs({
           onOpen={onOpenReceipt}
         />
       );
-    return <RouteMessageContainer route={name} edges={screenEdges} />;
+    return (
+      <EarningsContainer
+        loadEarnings={loadEarnings}
+        showRiderHistory={showRiderHistory}
+        onOpenHistory={onOpenHistory}
+        edges={screenEdges}
+      />
+    );
   };
 
   if (tabs.kind === 'native') {

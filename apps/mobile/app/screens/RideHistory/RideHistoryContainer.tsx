@@ -19,11 +19,13 @@ export default function RideHistoryContainer({
   as,
   loadPage,
   edges,
+  showTitle,
   onOpen,
 }: {
   as: RideHistoryQuery['as'];
   loadPage: Api['rideHistory'];
   edges?: Edge[];
+  showTitle?: boolean;
   onOpen?(rideId: string): void;
 }) {
   const [history, setHistory] = useState(initial);
@@ -113,6 +115,7 @@ export default function RideHistoryContainer({
   return (
     <RideHistoryScreen
       edges={edges}
+      showTitle={showTitle}
       items={page?.items}
       loading={first === 'loading'}
       refreshing={first === 'refreshing'}

@@ -1,4 +1,5 @@
 import {
+  type Earnings,
   IDEMPOTENCY_KEY_HEADER,
   idempotencyKeySchema,
   type Receipt,
@@ -172,6 +173,41 @@ it('rejects a ride history item without its timestamp', async () => {
   const { api: client } = api(s);
 
   await expect(client.rideHistory('rider')).rejects.toMatchObject({
+    status: 200,
+    body: { error: 'BAD_RESPONSE' },
+  });
+});
+
+it('gets and validates authenticated earnings for the given period and dates', async () => {
+  const fare = { amountMinor: 30000, currency: 'KHR' } as const;
+  const earnings: Earnings = {
+    buckets: [
+      {
+        start: '2026-11-16',
+        rides: 1,
+        fare,
+        commission: { ...fare, amountMinor: 5100 },
+        earnings: { ...fare, amountMinor: 24900 },
+      },
+    ],
+  };
+  const s = server(
+    { status: 200, body: tokens(1) },
+    { status: 200, body: earnings },
+    { status: 200, body: { buckets: [{ ...earnings.buckets[0], rides: -1 }] } },
+  );
+  const { api: client } = api(s);
+  await client.verifyOtp('+85512345678', '000000');
+
+  expect(client).toHaveProperty('earnings', expect.any(Function));
+  const query = { by: 'week', from: '2026-09-28', to: '2026-11-21' } as const;
+  await expect(client.earnings(query)).resolves.toEqual(earnings);
+  expect(s.calls[1]).toMatchObject({
+    method: 'GET',
+    path: '/drivers/me/earnings?by=week&from=2026-09-28&to=2026-11-21',
+    headers: { authorization: 'Bearer access-1' },
+  });
+  await expect(client.earnings(query)).rejects.toMatchObject({
     status: 200,
     body: { error: 'BAD_RESPONSE' },
   });

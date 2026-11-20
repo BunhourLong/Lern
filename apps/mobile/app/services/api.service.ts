@@ -10,6 +10,9 @@ import {
   type CreateQuote,
   type DriverProfile,
   driverProfileSchema,
+  type Earnings,
+  type EarningsQuery,
+  earningsSchema,
   IDEMPOTENCY_KEY_HEADER,
   type LocationPoint,
   type LocationResult,
@@ -262,6 +265,12 @@ export function createApi(deps: ApiDeps) {
       send('POST', '/drivers/me', driverProfileSchema, { body: input, key }),
     profile: (): Promise<DriverProfile> =>
       send('GET', '/drivers/me', driverProfileSchema),
+    earnings: (query: EarningsQuery): Promise<Earnings> =>
+      send(
+        'GET',
+        `/drivers/me/earnings?by=${query.by}&from=${query.from}&to=${query.to}`,
+        earningsSchema,
+      ),
     setAvailability: (online: boolean, key = uuid()): Promise<Availability> =>
       send('PUT', '/drivers/me/availability', availabilitySchema, {
         body: { online },

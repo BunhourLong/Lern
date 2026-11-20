@@ -19,6 +19,7 @@ import LoginContainer from '../screens/Login/LoginContainer';
 import OtpContainer from '../screens/Otp/OtpContainer';
 import type { DriverStatusActions } from '../screens/DriverStatus/DriverStatusContainer';
 import ReceiptContainer from '../screens/Receipt/ReceiptContainer';
+import RideHistoryContainer from '../screens/RideHistory/RideHistoryContainer';
 import type { RiderBookingActions } from '../screens/RiderBooking/RiderBookingContainer';
 import RiderRideMapContainer from '../screens/RiderRideMap/RiderRideMapContainer';
 import RouteMessageContainer from '../screens/RouteMessage/RouteMessageContainer';
@@ -59,7 +60,7 @@ type Props = Pick<
       >;
       api: Pick<
         Core['api'],
-        'requestOtp' | 'quote' | 'rideHistory' | 'receipt' | 'rate'
+        'requestOtp' | 'quote' | 'rideHistory' | 'receipt' | 'rate' | 'earnings'
       >;
       signIn: Core['signIn'];
       becomeDriver: Core['becomeDriver'];
@@ -208,6 +209,13 @@ export function RootNavigator({
                     getCurrentLocation,
                   }}
                   loadRideHistory={core.api.rideHistory}
+                  loadEarnings={core.api.earnings}
+                  showRiderHistory={
+                    session.me?.roles.includes('rider') ?? false
+                  }
+                  onOpenHistory={as =>
+                    navigation.navigate('RideHistory', { as })
+                  }
                   driverStatus={{
                     driverMode: core.stores.driverMode,
                     connection: core.stores.connection,
@@ -282,6 +290,24 @@ export function RootNavigator({
                   loadReceipt={core.api.receipt}
                   rate={core.api.rate}
                   appConfig={core.stores.appConfig}
+                />
+              )}
+            </Stack.Screen>
+            <Stack.Screen
+              name="RideHistory"
+              options={({ route: { params } }) => ({
+                headerShown: true,
+                title: t(`rideHistory.title.${params.as}`),
+                headerBackTitle: t('route.back'),
+              })}
+            >
+              {({ route: { params }, navigation }) => (
+                <RideHistoryContainer
+                  as={params.as}
+                  loadPage={core.api.rideHistory}
+                  edges={['left', 'right', 'bottom']}
+                  showTitle={false}
+                  onOpen={rideId => navigation.navigate('Receipt', { rideId })}
                 />
               )}
             </Stack.Screen>
