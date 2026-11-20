@@ -6,10 +6,7 @@ import type { StringKey } from '../../i18n';
 import type { RootRoute } from '../../routes/root-route';
 import RouteMessageScreen from './RouteMessageScreen';
 
-type MessageRoute =
-  | Exclude<RootRoute, 'login' | 'driver'>
-  | 'activity'
-  | 'earnings';
+type MessageRoute = Exclude<RootRoute, 'login' | 'driver'>;
 
 type Props = {
   route: MessageRoute;
@@ -25,8 +22,6 @@ const messages = {
   },
   update: { title: 'route.update.title', body: 'route.update.body' },
   rider: { title: 'route.rider.title' },
-  activity: { title: 'tab.activity', body: 'tab.comingSoon' },
-  earnings: { title: 'tab.earnings', body: 'tab.comingSoon' },
 } satisfies Record<
   Exclude<MessageRoute, 'loading'>,
   { title: StringKey; body?: StringKey }

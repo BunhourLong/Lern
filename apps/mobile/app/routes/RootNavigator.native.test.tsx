@@ -53,6 +53,7 @@ function renderRiderTabs(debug: ReactNode = null) {
         api: {
           requestOtp: jest.fn(),
           rideHistory: jest.fn(async () => ({ items: [], nextCursor: null })),
+          earnings: jest.fn(async () => ({ buckets: [] })),
           receipt: jest.fn(),
           rate: jest.fn(),
         },

@@ -88,7 +88,13 @@ function setup(
         () => 'en-US',
       ),
     },
-    api: { requestOtp, rideHistory, receipt, rate },
+    api: {
+      requestOtp,
+      rideHistory,
+      receipt,
+      rate,
+      earnings: jest.fn(async () => ({ buckets: [] })),
+    },
     setOnline: jest.fn(),
     refreshAvailability: jest.fn(),
     accept: jest.fn(),
@@ -140,7 +146,85 @@ test('opens rider history from Activity through the injected API', async () => {
   await fireEvent.press(screen.getByRole('tab', { name: 'Activity' }));
 
   expect(core.api.rideHistory).toHaveBeenCalledWith('rider');
+  expect(screen.getByRole('header', { name: 'Activity' })).toBeOnTheScreen();
   expect(screen.getByText('No rides yet')).toBeOnTheScreen();
+});
+
+test('opens Your rides and Your trips from Earnings and a completed driver receipt', async () => {
+  const { core, session, appConfig, navigator } = setup();
+  const rideId = '00000000-0000-4000-8000-000000000001';
+  const pickup = { lat: 11.55, lng: 104.92 };
+  const dropoff = { lat: 11.54, lng: 104.92 };
+  const fare = { amountMinor: 5000, currency: 'KHR' } as const;
+  const zero = { ...fare, amountMinor: 0 };
+  const createdAt = '2026-11-20T16:45:00.000Z';
+  core.api.rideHistory.mockResolvedValue({
+    items: [
+      {
+        id: rideId,
+        status: 'completed',
+        version: 3,
+        vehicleType: 'remork',
+        pickup,
+        dropoff,
+        fare,
+        createdAt,
+      },
+    ],
+    nextCursor: null,
+  });
+  core.api.receipt.mockResolvedValue({
+    rideId,
+    vehicleType: 'remork',
+    pickup,
+    dropoff,
+    completedAt: createdAt,
+    distanceM: 3449,
+    durationS: 900,
+    surgeBp: 10_000,
+    lines: { trip: fare, bookingFee: zero, surge: zero },
+    total: fare,
+    driver: {
+      commission: { ...fare, amountMinor: 850 },
+      earnings: { ...fare, amountMinor: 4150 },
+    },
+  });
+  session.getState().signedIn(me('rider', 'driver'));
+  appConfig.getState().setGate({ status: 'ok' });
+  await render(navigator);
+  expect(screen.queryByRole('tab', { name: 'Activity' })).toBeNull();
+  await fireEvent.press(screen.getByRole('tab', { name: 'Earnings' }));
+  expect(core.api.earnings).toHaveBeenCalledWith(
+    expect.objectContaining({ by: 'day' }),
+  );
+
+  async function openHistory(title: string, as: 'driver' | 'rider') {
+    await fireEvent.press(screen.getByRole('button', { name: title }));
+    expect(core.api.rideHistory).toHaveBeenLastCalledWith(as);
+    expect(
+      screen.container
+        .queryAll(node => node.type === 'RNSScreenStackHeaderConfig')
+        .map(header => header.props),
+    ).toContainEqual(expect.objectContaining({ title, backTitle: 'Back' }));
+  }
+
+  await openHistory('Your rides', 'rider');
+  const ridesScreen = screen.container
+    .queryAll(
+      node =>
+        node.type === 'RNSScreen' &&
+        typeof node.props.onHeaderBackButtonClicked === 'function',
+    )
+    .at(-1)!;
+  await fireEvent(ridesScreen, 'headerBackButtonClicked');
+  await openHistory('Your trips', 'driver');
+  expect(screen.queryByText('Activity')).toBeNull();
+  await fireEvent.press(
+    screen.getByRole('button', { name: /Completed, Remork/ }),
+  );
+
+  expect(core.api.receipt).toHaveBeenCalledWith(rideId);
+  expect(screen.getByText('4,150 ៛')).toBeOnTheScreen();
 });
 
 test('opens the native-header receipt from Activity and submits its rating through the API', async () => {
@@ -608,7 +692,13 @@ test.each([
     if (name === 'Account') expect(appLockSwitch()).not.toBeChecked();
     else if (name === 'Activity')
       expect(screen.getByText('No rides yet')).toBeOnTheScreen();
-    else expect(screen.getByText('Coming soon.')).toBeOnTheScreen();
+    else {
+      expect(screen.getByRole('tab', { name: 'Day' })).toBeSelected();
+      expect(
+        screen.getByRole('button', { name: 'Your trips' }),
+      ).toBeOnTheScreen();
+      expect(screen.queryByRole('button', { name: 'Your rides' })).toBeNull();
+    }
   }
 });
 

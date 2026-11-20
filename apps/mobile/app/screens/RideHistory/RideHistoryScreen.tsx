@@ -21,6 +21,7 @@ export type PageError = 'offline' | 'error';
 
 type Props = {
   edges?: Edge[];
+  showTitle?: boolean;
   items?: RideHistoryItem[];
   loading: boolean;
   refreshing: boolean;
@@ -37,6 +38,7 @@ type Props = {
 
 export default function RideHistoryScreen({
   edges,
+  showTitle = true,
   items,
   loading,
   refreshing,
@@ -80,7 +82,9 @@ export default function RideHistoryScreen({
         }
         onEndReached={onEndReached}
         onEndReachedThreshold={0.2}
-        ListHeaderComponent={<Text role="title">{t('tab.activity')}</Text>}
+        ListHeaderComponent={
+          showTitle ? <Text role="title">{t('tab.activity')}</Text> : undefined
+        }
         ListEmptyComponent={
           firstError ? (
             <View style={s.message}>

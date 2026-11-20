@@ -1,3 +1,4 @@
+import type { RideHistoryQuery } from '@lern/contracts';
 import { createBottomTabNavigator } from '@react-navigation/bottom-tabs';
 import type { BottomTabBarProps } from '@react-navigation/bottom-tabs';
 import { createNativeBottomTabNavigator } from '@react-navigation/bottom-tabs/unstable';
@@ -8,6 +9,7 @@ import { useInteraction } from '../hooks/use-interaction';
 import { useT } from '../i18n';
 import DriverStatusContainer from '../screens/DriverStatus/DriverStatusContainer';
 import type { DriverStatusActions } from '../screens/DriverStatus/DriverStatusContainer';
+import EarningsContainer from '../screens/Earnings/EarningsContainer';
 import RideHistoryContainer from '../screens/RideHistory/RideHistoryContainer';
 import RouteMessageContainer from '../screens/RouteMessage/RouteMessageContainer';
 import SettingsContainer from '../screens/Settings/SettingsContainer';
@@ -42,6 +44,9 @@ const tabs = isLiquidGlassAvailable()
 export function RoleTabs({
   role,
   loadRideHistory,
+  loadEarnings,
+  showRiderHistory,
+  onOpenHistory,
   driverStatus,
   settings,
   onApply,
@@ -50,6 +55,9 @@ export function RoleTabs({
 }: {
   role: Role;
   loadRideHistory: Api['rideHistory'];
+  loadEarnings: Api['earnings'];
+  showRiderHistory: boolean;
+  onOpenHistory: (as: RideHistoryQuery['as']) => void;
   driverStatus: DriverStatusActions;
   settings: SettingsActions;
   onApply: () => void;
@@ -86,10 +94,19 @@ export function RoleTabs({
           onOpen={onOpenReceipt}
         />
       );
+    if (name === 'earnings')
+      return (
+        <EarningsContainer
+          loadEarnings={loadEarnings}
+          showRiderHistory={showRiderHistory}
+          onOpenHistory={onOpenHistory}
+          edges={screenEdges}
+        />
+      );
     return (
       <RouteMessageContainer
-        route={name === 'home' ? 'rider' : name}
-        onDebug={name === 'home' ? onDebug : undefined}
+        route="rider"
+        onDebug={onDebug}
         edges={screenEdges}
       />
     );
