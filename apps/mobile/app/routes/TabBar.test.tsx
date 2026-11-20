@@ -63,6 +63,15 @@ test('exposes a tablist with named tabs and their selected state', async () => {
   expect(tab('Account')).not.toBeSelected();
 });
 
+test('top-aligns every tab so the icons share a line when a label wraps', async () => {
+  await setup();
+  for (const name of ['Home', 'Account']) {
+    expect(StyleSheet.flatten(tab(name).props.style).justifyContent).toBe(
+      'flex-start',
+    );
+  }
+});
+
 test('applies the bottom safe-area inset to the tab bar', async () => {
   await setup();
   expect(screen.root?.props.edges).toHaveProperty('bottom', 'additive');

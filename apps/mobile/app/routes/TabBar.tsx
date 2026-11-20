@@ -75,7 +75,7 @@ const useStyles = makeStyles(t => ({
   tab: {
     flex: 1,
     alignItems: 'center',
-    justifyContent: 'center',
+    justifyContent: 'flex-start',
     minHeight: touch.min,
     minWidth: touch.min,
     paddingHorizontal: spacing.xs,
