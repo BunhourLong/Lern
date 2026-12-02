@@ -2,6 +2,7 @@ import { Client } from '@duosecurity/duo_universal';
 import { DynamicModule, Module, type Provider } from '@nestjs/common';
 import { APP_GUARD } from '@nestjs/core';
 import type { Config } from '../shared/config/env';
+import { AdminAuditRepository } from './admin-audit.repository';
 import { DevStaffMfaProvider } from './dev-staff-mfa.provider';
 import { deriveMfaStateKey } from './domain/mfa-state';
 import { DUO_CLIENT, DuoStaffMfaProvider } from './duo-staff-mfa.provider';
@@ -33,6 +34,7 @@ export class AdminModule {
       module: AdminModule,
       controllers: [StaffAuthController],
       providers: [
+        AdminAuditRepository,
         StaffAuthRepository,
         StaffAuthService,
         ...mfaProviders(config),
@@ -40,6 +42,8 @@ export class AdminModule {
         { provide: ADMIN_COOKIE_SECURE, useValue: config.ADMIN_COOKIE_SECURE },
         { provide: APP_GUARD, useClass: StaffAuthGuard },
       ],
+      // Admin feature modules write their audit lines through it, inside their own transactions
+      exports: [AdminAuditRepository],
     };
   }
 }

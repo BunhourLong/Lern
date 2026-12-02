@@ -1,4 +1,4 @@
-import { staffEmailSchema } from '@lern/contracts';
+import { staffEmailSchema, SUPER_ADMIN_ROLE_SLUG } from '@lern/contracts';
 import type { DataSource } from 'typeorm';
 import { z } from 'zod';
 import { hashPassword } from './domain/password';
@@ -29,6 +29,11 @@ export async function createSuperAdmin(
         [email, displayName],
       );
       await tx.query(`INSERT INTO staff_credentials (staff_user_id, password_hash) VALUES ($1, $2)`, [id, passwordHash]);
+      const assigned = await tx.query<unknown[]>(
+        `INSERT INTO staff_role_assignments (staff_user_id, role_id) SELECT $1, id FROM staff_roles WHERE slug = $2 RETURNING role_id`,
+        [id, SUPER_ADMIN_ROLE_SLUG],
+      );
+      if (!assigned.length) throw new Error('the super_admin role is missing: run the migrations');
       return { id };
     });
   } catch (err) {

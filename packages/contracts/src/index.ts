@@ -16,3 +16,4 @@ export * from './push.schema';
 export * from './app-config.schema';
 export * from './rating.schema';
 export * from './admin-auth.schema';
+export * from './admin-rbac.schema';

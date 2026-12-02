@@ -8,7 +8,16 @@ import {
 import { Reflector } from '@nestjs/core';
 import type { IncomingMessage } from 'node:http';
 import { timingSafeEqual } from 'node:crypto';
-import { IS_ADMIN, IS_STAFF_PUBLIC, type StaffSessionContext } from './admin.decorators';
+import type { AdminPermission } from '@lern/contracts';
+import {
+  ADMIN_RULES,
+  type AdminRuleFn,
+  IS_ADMIN,
+  IS_STAFF_PUBLIC,
+  IS_STAFF_SELF,
+  REQUIRED_PERMISSIONS,
+  type StaffSessionContext,
+} from './admin.decorators';
 import { parseStaffCookie } from './domain/cookie';
 import { StaffAuthRepository } from './staff-auth.repository';
 import { hashSessionToken } from './staff-auth.service';
@@ -23,7 +32,8 @@ function sameToken(header: string | string[] | undefined, expected: string): boo
 }
 
 // Registered globally (APP_GUARD) by AdminModule: @AdminRoute() routes need a live staff session cookie, and
-// mutating ones also the session's CSRF token in X-CSRF-Token (SameSite=Lax alone still lets top-level POSTs through)
+// mutating ones also the session's CSRF token in X-CSRF-Token (SameSite=Lax alone still lets top-level POSTs through).
+// Then deny by default: every listed permission (@RequirePermission), or a @StaffSelfRoute(), and every @AdminRule.
 @Injectable()
 export class StaffAuthGuard implements CanActivate {
   constructor(
@@ -36,7 +46,7 @@ export class StaffAuthGuard implements CanActivate {
     if (!this.reflector.getAllAndOverride<boolean>(IS_ADMIN, targets)) return true;
     if (this.reflector.getAllAndOverride<boolean>(IS_STAFF_PUBLIC, targets)) return true;
 
-    const req = ctx.switchToHttp().getRequest<IncomingMessage & { staff?: StaffSessionContext }>();
+    const req = ctx.switchToHttp().getRequest<IncomingMessage & { staff?: StaffSessionContext; params?: Record<string, unknown> }>();
     const rawToken = parseStaffCookie(req.headers.cookie);
     if (!rawToken) throw new UnauthorizedException();
     const session = await this.repo.validateAndSlideSession(hashSessionToken(rawToken));
@@ -44,6 +54,15 @@ export class StaffAuthGuard implements CanActivate {
     if (!SAFE_METHODS.has(req.method ?? '') && !sameToken(req.headers['x-csrf-token'], session.csrfToken)) {
       throw new ForbiddenException();
     }
+    const required = this.reflector.getAllAndOverride<AdminPermission[] | undefined>(REQUIRED_PERMISSIONS, targets);
+    if (required?.length) {
+      if (!required.every((p) => session.permissions.includes(p))) throw new ForbiddenException();
+    } else if (!this.reflector.getAllAndOverride<boolean>(IS_STAFF_SELF, targets)) {
+      throw new ForbiddenException(); // unannotated: refused even to the super admin
+    }
+    // Merged, so a handler's rules never drop the class's
+    const rules = this.reflector.getAllAndMerge<AdminRuleFn[]>(ADMIN_RULES, targets);
+    if (!rules.every((rule) => rule(session, req))) throw new ForbiddenException();
     req.staff = session;
     return true;
   }

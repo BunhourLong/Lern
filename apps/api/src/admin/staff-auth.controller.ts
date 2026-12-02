@@ -2,7 +2,7 @@ import { type StaffLoginResponse, staffLoginResponseSchema, type StaffMeResponse
 import { Body, Controller, Get, Headers, HttpCode, HttpStatus, Inject, Ip, Post, Res, UnsupportedMediaTypeException } from '@nestjs/common';
 import type { ServerResponse as Response } from 'node:http';
 import { ZodSerializerDto } from 'nestjs-zod';
-import { AdminRoute, CurrentStaff, StaffPublic, type StaffSessionContext } from './admin.decorators';
+import { AdminRoute, CurrentStaff, StaffPublic, StaffSelfRoute, type StaffSessionContext } from './admin.decorators';
 import { formatClearStaffCookie, formatClearStaffMfaCookie, formatStaffCookie, formatStaffMfaCookie } from './domain/cookie';
 import { StaffLoginDto, StaffMeResponseDto, StaffMfaCallbackDto } from './dto/staff-auth.dto';
 import { ADMIN_COOKIE_SECURE, StaffAuthService } from './staff-auth.service';
@@ -66,6 +66,7 @@ export class StaffAuthController {
   }
 
   @Get('me')
+  @StaffSelfRoute()
   @HttpCode(HttpStatus.OK)
   @ZodSerializerDto(StaffMeResponseDto)
   me(@CurrentStaff() session: StaffSessionContext, @Res({ passthrough: true }) res: Response): StaffMeResponse {
@@ -74,6 +75,7 @@ export class StaffAuthController {
   }
 
   @Post('logout')
+  @StaffSelfRoute()
   @HttpCode(HttpStatus.NO_CONTENT)
   async logout(@CurrentStaff() session: StaffSessionContext, @Res({ passthrough: true }) res: Response): Promise<void> {
     await this.auth.logout(session.sessionId);
@@ -81,6 +83,7 @@ export class StaffAuthController {
   }
 
   @Post('logout-all')
+  @StaffSelfRoute()
   @HttpCode(HttpStatus.NO_CONTENT)
   async logoutAll(@CurrentStaff() session: StaffSessionContext, @Res({ passthrough: true }) res: Response): Promise<void> {
     await this.auth.logoutAll(session.staff.id);

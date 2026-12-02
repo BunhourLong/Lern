@@ -1,3 +1,4 @@
+import { ADMIN_PERMISSIONS } from '@lern/contracts';
 import { Client } from 'pg';
 import { createDataSource } from '../src/shared/database/database';
 import { requireEnv } from './env';
@@ -24,7 +25,7 @@ it('runs every migration up, down and up again', async () => {
   const hasPostgis = async () =>
     (await ds.query<unknown[]>(`SELECT 1 FROM pg_extension WHERE extname = 'postgis'`)).length === 1;
   const tables = async () =>
-    (await ds.query<{ t: string }[]>(`SELECT to_regclass(t)::text AS t FROM unnest($1::text[]) t`, [['users', 'refresh_tokens', 'user_roles', 'drivers', 'quotes', 'rides', 'idempotency_keys', 'ride_events', 'trip_points', 'outbox_events', 'ride_offers', 'driver_availability_events', 'device_tokens', 'rate_cards', 'driver_ledger_entries', 'ratings', 'staff_users', 'staff_credentials', 'staff_sessions']]))
+    (await ds.query<{ t: string }[]>(`SELECT to_regclass(t)::text AS t FROM unnest($1::text[]) t`, [['users', 'refresh_tokens', 'user_roles', 'drivers', 'quotes', 'rides', 'idempotency_keys', 'ride_events', 'trip_points', 'outbox_events', 'ride_offers', 'driver_availability_events', 'device_tokens', 'rate_cards', 'driver_ledger_entries', 'ratings', 'staff_users', 'staff_credentials', 'staff_sessions', 'staff_roles', 'staff_role_permissions', 'staff_role_assignable_by', 'staff_role_assignments', 'staff_invites', 'admin_audit_log']]))
       .map((r) => r.t)
       .filter(Boolean);
 
@@ -33,7 +34,7 @@ it('runs every migration up, down and up again', async () => {
 
     await ds.runMigrations();
     expect(await hasPostgis()).toBe(true);
-    expect(await tables()).toEqual(['users', 'refresh_tokens', 'user_roles', 'drivers', 'quotes', 'rides', 'idempotency_keys', 'ride_events', 'trip_points', 'outbox_events', 'ride_offers', 'driver_availability_events', 'device_tokens', 'rate_cards', 'driver_ledger_entries', 'ratings', 'staff_users', 'staff_credentials', 'staff_sessions']);
+    expect(await tables()).toEqual(['users', 'refresh_tokens', 'user_roles', 'drivers', 'quotes', 'rides', 'idempotency_keys', 'ride_events', 'trip_points', 'outbox_events', 'ride_offers', 'driver_availability_events', 'device_tokens', 'rate_cards', 'driver_ledger_entries', 'ratings', 'staff_users', 'staff_credentials', 'staff_sessions', 'staff_roles', 'staff_role_permissions', 'staff_role_assignable_by', 'staff_role_assignments', 'staff_invites', 'admin_audit_log']);
 
     for (let i = 0; i < ds.migrations.length; i++) await ds.undoLastMigration();
     expect(await hasPostgis()).toBe(false);
@@ -42,6 +43,195 @@ it('runs every migration up, down and up again', async () => {
     await ds.runMigrations();
     expect(await hasPostgis()).toBe(true);
     expect(await ds.showMigrations()).toBe(false); // nothing pending
+
+    // Admin RBAC (M7.A2a): six least-privilege starter roles, super_admin fixed, invites, append-only audit log
+    const sorted = (a: readonly string[]) => [...a].sort();
+    expect(
+      await ds.query(
+        `SELECT r.slug, r.is_system, array_agg(p.permission ORDER BY p.permission COLLATE "C") AS perms
+         FROM staff_roles r JOIN staff_role_permissions p ON p.role_id = r.id GROUP BY r.id ORDER BY r.slug COLLATE "C"`,
+      ),
+    ).toEqual([
+      {
+        slug: 'auditor',
+        is_system: false,
+        perms: sorted(['drivers.view', 'users.view', 'rides.view', 'rides.trip_points.view', 'disputes.view', 'live.map.view', 'ratecards.view', 'surge.view', 'ledger.view', 'staff.view', 'audit.view']),
+      },
+      { slug: 'customer_service', is_system: false, perms: sorted(['users.view', 'users.phone.reveal', 'users.note', 'rides.view', 'disputes.view', 'disputes.resolve']) },
+      { slug: 'finance', is_system: false, perms: sorted(['drivers.view', 'rides.view', 'ratecards.view', 'surge.view', 'ledger.view']) },
+      { slug: 'onboarding', is_system: false, perms: sorted(['drivers.view', 'drivers.verify', 'verification.media.view', 'staff.view', 'staff.invite']) },
+      {
+        slug: 'ops_admin',
+        is_system: false,
+        perms: sorted([
+          'drivers.view', 'drivers.verify', 'drivers.suspend', 'drivers.unsuspend', 'drivers.ban', 'verification.media.view', 'users.view',
+          'users.phone.reveal', 'users.force_logout', 'users.note', 'rides.view', 'rides.trip_points.view', 'rides.flags.resolve',
+          'disputes.view', 'disputes.resolve', 'live.map.view',
+        ]),
+      },
+      { slug: 'super_admin', is_system: true, perms: sorted(ADMIN_PERMISSIONS) },
+    ]);
+    expect(await ds.query('SELECT count(*)::int AS n FROM staff_role_assignable_by')).toEqual([{ n: 0 }]); // fail closed until delegated
+    const roleId = async (slug: string) => (await ds.query<{ id: string }[]>('SELECT id FROM staff_roles WHERE slug = $1', [slug]))[0].id;
+    const [saRole, csRole, onbRole] = [await roleId('super_admin'), await roleId('customer_service'), await roleId('onboarding')];
+    // super_admin, its permissions, and who may assign it are fixed
+    await expect(ds.query(`UPDATE staff_roles SET name = 'Owner' WHERE id = $1`, [saRole])).rejects.toThrow(/immutable/);
+    await expect(ds.query('DELETE FROM staff_roles WHERE id = $1', [saRole])).rejects.toThrow(/immutable/);
+    await expect(ds.query(`INSERT INTO staff_roles (slug, name, is_system) VALUES ('root', 'Root', true)`)).rejects.toThrow(/check constraint/);
+    await expect(ds.query(`DELETE FROM staff_role_permissions WHERE role_id = $1 AND permission = 'audit.export'`, [saRole])).rejects.toThrow(/immutable/);
+    await expect(
+      ds.query(`UPDATE staff_role_permissions SET role_id = $2 WHERE role_id = $1 AND permission = 'audit.export'`, [saRole, csRole]),
+    ).rejects.toThrow(/immutable/);
+    await expect(
+      ds.query(`UPDATE staff_role_permissions SET role_id = $1 WHERE role_id = $2 AND permission = 'drivers.view'`, [saRole, onbRole]),
+    ).rejects.toThrow(/immutable/);
+    await expect(ds.query('INSERT INTO staff_role_assignable_by (role_id, assigner_role_id) VALUES ($1, $2)', [saRole, onbRole])).rejects.toThrow(/immutable/);
+    // Other roles are rows the super admin edits
+    await ds.query('INSERT INTO staff_role_assignable_by (role_id, assigner_role_id) VALUES ($1, $2)', [csRole, onbRole]);
+    await ds.query(`UPDATE staff_roles SET name = 'Support' WHERE id = $1`, [csRole]);
+    const role = `INSERT INTO staff_roles (slug, name) VALUES ($1, $2) RETURNING id`;
+    const [{ id: nightRole }] = await ds.query<{ id: string }[]>(role, ['cs_night', 'Night support']);
+    await expect(ds.query(role, ['CS', 'Caps'])).rejects.toThrow(/check constraint/);
+    await expect(ds.query(role, ['cs_blank', ' '])).rejects.toThrow(/check constraint/);
+    await expect(ds.query(role, ['cs_tab', '\t\n'])).rejects.toThrow(/check constraint/);
+    // Blank the way JS trim() sees it: BOM and no-break spaces too
+    for (const blank of ['\uFEFF', '\u00A0']) await expect(ds.query(role, ['cs_bom', blank])).rejects.toThrow(/check constraint/);
+    await expect(ds.query(role, ['cs_night', 'Again'])).rejects.toThrow(/staff_roles_slug_key/);
+    await ds.query(`INSERT INTO staff_role_permissions (role_id, permission) VALUES ($1, 'users.view')`, [nightRole]);
+    await expect(ds.query(`INSERT INTO staff_role_permissions (role_id, permission) VALUES ($1, 'users.delete')`, [nightRole])).rejects.toThrow(
+      /staff_role_permissions_permission_check/,
+    );
+    await ds.query('INSERT INTO staff_role_assignable_by (role_id, assigner_role_id) VALUES ($1, $2)', [onbRole, nightRole]);
+    await ds.query('DELETE FROM staff_roles WHERE id = $1', [nightRole]); // its permissions and delegations go with it
+    expect(await ds.query('SELECT count(*)::int AS n FROM staff_role_permissions WHERE role_id = $1', [nightRole])).toEqual([{ n: 0 }]);
+    expect(await ds.query('SELECT count(*)::int AS n FROM staff_role_assignable_by WHERE assigner_role_id = $1', [nightRole])).toEqual([{ n: 0 }]);
+
+    // is_super_admin and the super_admin role agree at every commit, whichever table a statement touches; held roles and
+    // staff can't be deleted
+    const staffRow = `INSERT INTO staff_users (email, display_name, is_super_admin) VALUES ($1, 'Staff', $2) RETURNING id`;
+    const assign = 'INSERT INTO staff_role_assignments (staff_user_id, role_id, assigned_by) VALUES ($1, $2, $3)';
+    const [{ id: plainId }] = await ds.query<{ id: string }[]>(staffRow, ['rbac-plain@lern.example', false]);
+    const ownerId = await ds.transaction(async (m) => {
+      const [{ id }] = await m.query<{ id: string }[]>(staffRow, ['rbac-owner@lern.example', true]);
+      await m.query(assign, [id, saRole, null]);
+      return id;
+    });
+    const drift = /staff_users.is_super_admin must match super_admin role assignment/;
+    await expect(ds.query(staffRow, ['rbac-lone-flag@lern.example', true])).rejects.toThrow(drift);
+    await expect(ds.query(assign, [plainId, saRole, null])).rejects.toThrow(drift);
+    await ds.query(assign, [plainId, csRole, ownerId]);
+    await expect(ds.query(assign, [plainId, csRole, ownerId])).rejects.toThrow(/staff_role_assignments_pkey/);
+    await expect(ds.query('UPDATE staff_role_assignments SET role_id = $2 WHERE staff_user_id = $1', [plainId, saRole])).rejects.toThrow(drift);
+    await expect(ds.query('DELETE FROM staff_role_assignments WHERE staff_user_id = $1', [ownerId])).rejects.toThrow(drift);
+    await expect(ds.query('UPDATE staff_role_assignments SET role_id = $2 WHERE staff_user_id = $1', [ownerId, csRole])).rejects.toThrow(drift);
+    await expect(ds.query('UPDATE staff_users SET is_super_admin = false WHERE id = $1', [ownerId])).rejects.toThrow(drift);
+    await expect(ds.query('UPDATE staff_users SET is_super_admin = true WHERE id = $1', [plainId])).rejects.toThrow(drift);
+    await expect(ds.query('DELETE FROM staff_roles WHERE id = $1', [csRole])).rejects.toThrow(/staff_role_assignments/);
+    await expect(ds.query('DELETE FROM staff_users WHERE id = $1', [plainId])).rejects.toThrow(/staff_role_assignments/);
+    const ownerRoles = () => ds.query('SELECT role_id FROM staff_role_assignments WHERE staff_user_id = $1', [ownerId]);
+    await ds.transaction(async (m) => {
+      await m.query('UPDATE staff_users SET is_super_admin = false WHERE id = $1', [ownerId]);
+      await m.query('DELETE FROM staff_role_assignments WHERE staff_user_id = $1', [ownerId]);
+    });
+    expect(await ownerRoles()).toEqual([]);
+    await ds.transaction(async (m) => {
+      await m.query(assign, [ownerId, saRole, null]); // order within the transaction doesn't matter: checked at commit
+      await m.query('UPDATE staff_users SET is_super_admin = true WHERE id = $1', [ownerId]);
+    });
+    expect(await ownerRoles()).toEqual([{ role_id: saRole }]);
+    // Renaming the id away doesn't hide a flag without its role from the commit check
+    await expect(
+      ds.transaction(async (m) => {
+        const [{ id }] = await m.query<{ id: string }[]>(staffRow, ['rbac-renamed@lern.example', true]);
+        await m.query('UPDATE staff_users SET id = gen_random_uuid() WHERE id = $1', [id]);
+      }),
+    ).rejects.toThrow(drift);
+
+    // Invites: normalised email, one open invite per email, never into super_admin
+    const invite = `INSERT INTO staff_invites (email, display_name, role_id, token_hash, invited_by, expires_at)
+                    VALUES ($1, $2, $3, $4, $5, now() + $6::interval) RETURNING id`;
+    const [{ id: inviteId }] = await ds.query<{ id: string }[]>(invite, ['new@lern.example', 'New', csRole, 'h1', ownerId, '7 days']);
+    await expect(ds.query(invite, ['new@lern.example', 'New', csRole, 'h2', ownerId, '7 days'])).rejects.toThrow(/staff_invites_open_email_idx/);
+    await expect(ds.query(invite, ['New2@lern.example', 'New', csRole, 'h3', ownerId, '7 days'])).rejects.toThrow(/check constraint/);
+    await expect(ds.query(invite, [' new3@lern.example', 'New', csRole, 'h4', ownerId, '7 days'])).rejects.toThrow(/check constraint/);
+    await expect(ds.query(invite, ['new4@lern.example', '  ', csRole, 'h5', ownerId, '7 days'])).rejects.toThrow(/check constraint/);
+    await expect(ds.query(invite, ['new4@lern.example', '\t\n', csRole, 'h5', ownerId, '7 days'])).rejects.toThrow(/check constraint/);
+    for (const blank of ['\uFEFF', '\u00A0']) {
+      await expect(ds.query(invite, ['new4@lern.example', blank, csRole, 'h5', ownerId, '7 days'])).rejects.toThrow(/check constraint/);
+      await expect(ds.query(invite, [`new4${blank}@lern.example`, 'New', csRole, 'h5', ownerId, '7 days'])).rejects.toThrow(/check constraint/);
+    }
+    await expect(ds.query(invite, ['new\t4@lern.example', 'New', csRole, 'h5', ownerId, '7 days'])).rejects.toThrow(/check constraint/);
+    await expect(ds.query(invite, ['new5@lern.example', 'New', csRole, 'h6', ownerId, '0 seconds'])).rejects.toThrow(/check constraint/);
+    await expect(ds.query(invite, ['new6@lern.example', 'New', csRole, 'h1', ownerId, '7 days'])).rejects.toThrow(/staff_invites_token_hash_key/);
+    await expect(ds.query(invite, ['new7@lern.example', 'New', saRole, 'h7', ownerId, '7 days'])).rejects.toThrow(/immutable/);
+    await expect(ds.query('UPDATE staff_invites SET role_id = $2 WHERE id = $1', [inviteId, saRole])).rejects.toThrow(/immutable/);
+    await expect(ds.query('UPDATE staff_invites SET accepted_at = now(), revoked_at = now() WHERE id = $1', [inviteId])).rejects.toThrow(
+      /check constraint/,
+    );
+    await ds.query('UPDATE staff_invites SET revoked_at = now() WHERE id = $1', [inviteId]);
+    await ds.query(invite, ['new@lern.example', 'New', csRole, 'h8', ownerId, '7 days']); // the closed one no longer blocks
+
+    // A staff member's own app account: one staff member each, and it can't be deleted from under them
+    const [{ id: linkedId }] = await ds.query<{ id: string }[]>('INSERT INTO users (phone) VALUES ($1) RETURNING id', ['+85510000015']);
+    await ds.query('UPDATE staff_users SET linked_user_id = $2 WHERE id = $1', [plainId, linkedId]);
+    await expect(ds.query('UPDATE staff_users SET linked_user_id = $2 WHERE id = $1', [ownerId, linkedId])).rejects.toThrow(
+      /staff_users_linked_user_id_idx/,
+    );
+    await expect(
+      ds.query('UPDATE staff_users SET linked_user_id = $2 WHERE id = $1', [ownerId, '00000000-0000-4000-8000-000000000000']),
+    ).rejects.toThrow(/staff_users_linked_user_id_fkey/);
+    await expect(ds.query('DELETE FROM users WHERE id = $1', [linkedId])).rejects.toThrow(/staff_users_linked_user_id_fkey/);
+
+    // Audit log: known permissions only, a written reason for the four sensitive ones, append-only even for 0 rows
+    const audit = `INSERT INTO admin_audit_log (staff_user_id, action, permission, target_type, target_id, reason)
+                   VALUES ($1, $2, $3, 'driver', 'd1', $4)`;
+    await ds.query(audit, [ownerId, 'driver.viewed', 'drivers.view', null]);
+    await expect(ds.query(audit, [ownerId, 'driver.deleted', 'drivers.delete', null])).rejects.toThrow(/admin_audit_log_permission_check/);
+    await expect(ds.query(audit, [ownerId, ' ', 'drivers.view', null])).rejects.toThrow(/check constraint/);
+    await expect(ds.query(audit, [ownerId, '\t\n', 'drivers.view', null])).rejects.toThrow(/check constraint/);
+    await expect(ds.query(audit, [ownerId, 'x', 'drivers.view', '\t\n'])).rejects.toThrow(/check constraint/);
+    for (const blank of ['\uFEFF', '\u00A0']) {
+      await expect(ds.query(audit, [ownerId, blank, 'drivers.view', null])).rejects.toThrow(/check constraint/);
+      await expect(ds.query(audit, [ownerId, 'x', 'drivers.view', blank])).rejects.toThrow(/check constraint/);
+      await expect(ds.query(audit, [ownerId, 'x', 'drivers.ban', blank])).rejects.toThrow(/check constraint/);
+    }
+    for (const permission of ['drivers.ban', 'ledger.adjust', 'users.phone.reveal', 'roles.manage']) {
+      await expect(ds.query(audit, [ownerId, 'x', permission, null])).rejects.toThrow(/admin_audit_log_reason_required/);
+      await expect(ds.query(audit, [ownerId, 'x', permission, ' '])).rejects.toThrow(/check constraint/);
+      await expect(ds.query(audit, [ownerId, 'x', permission, '\t\n'])).rejects.toThrow(/check constraint/);
+      await ds.query(audit, [ownerId, 'x', permission, 'fraud report #12']);
+    }
+    await expect(ds.query(`UPDATE admin_audit_log SET reason = 'edited'`)).rejects.toThrow(/admin_audit_log is append-only/);
+    await expect(ds.query('DELETE FROM admin_audit_log')).rejects.toThrow(/admin_audit_log is append-only/);
+    await expect(ds.query('DELETE FROM admin_audit_log WHERE false')).rejects.toThrow(/admin_audit_log is append-only/);
+    await expect(ds.query('DELETE FROM staff_users WHERE id = $1', [ownerId])).rejects.toThrow(/foreign key constraint/);
+
+    // Roles, their permissions and who holds them can't be emptied wholesale (the audit log can, for tests)
+    for (const t of ['staff_role_permissions', 'staff_role_assignments', 'staff_roles CASCADE']) {
+      await expect(ds.query(`TRUNCATE ${t}`)).rejects.toThrow(/cannot be truncated/);
+    }
+
+    // Backfill: undone, then redone over staff that predate it; only is_super_admin ones get super_admin. Left undone,
+    // so the staff-auth checks below start from their own migration.
+    await ds.undoLastMigration();
+    expect(await ds.query(`SELECT to_regclass('staff_roles')::text AS t, to_regclass('admin_audit_log')::text AS a`)).toEqual([{ t: null, a: null }]);
+    expect(
+      await ds.query(`SELECT count(*)::int AS n FROM information_schema.columns WHERE table_name = 'staff_users' AND column_name = 'linked_user_id'`),
+    ).toEqual([{ n: 0 }]);
+    const [{ id: oldOwner }] = await ds.query<{ id: string }[]>(staffRow, ['rbac-old-owner@lern.example', true]);
+    const [{ id: oldPlain }] = await ds.query<{ id: string }[]>(staffRow, ['rbac-old-plain@lern.example', false]);
+    await ds.runMigrations();
+    expect(
+      await ds.query(
+        `SELECT a.staff_user_id, r.slug FROM staff_role_assignments a JOIN staff_roles r ON r.id = a.role_id
+         WHERE a.staff_user_id = ANY($1::uuid[]) ORDER BY a.staff_user_id`,
+        [[oldOwner, oldPlain, ownerId, plainId]],
+      ),
+    ).toEqual([
+      { staff_user_id: ownerId, slug: 'super_admin' },
+      { staff_user_id: oldOwner, slug: 'super_admin' },
+    ].sort((a, b) => (a.staff_user_id < b.staff_user_id ? -1 : 1)));
+    await ds.undoLastMigration();
 
     // Staff auth (M7.A1a): app users lose the admin role, staff get their own tables
     const [{ id: roleUserId }] = await ds.query<{ id: string }[]>('INSERT INTO users (phone) VALUES ($1) RETURNING id', ['+85510000014']);
@@ -102,7 +292,8 @@ it('runs every migration up, down and up again', async () => {
     await ds.runMigrations();
 
     // A ride completed before the ledger owes its commission, dated at its completed event; a cancelled one owes
-    // nothing. Undo five times: staff auth, history indexes, ratings, the ledger's driver index, driver_ledger_entries (each new migration adds one undo here).
+    // nothing. Undo six times: RBAC, staff auth, history indexes, ratings, the ledger's driver index, driver_ledger_entries (each new migration adds one undo here).
+    await ds.undoLastMigration();
     await ds.undoLastMigration();
     await ds.undoLastMigration();
     await ds.undoLastMigration();
@@ -143,8 +334,9 @@ it('runs every migration up, down and up again', async () => {
     await expect(ds.query(entry, [ledgerDriverId, cancelledId, 'payout', 100])).rejects.toThrow(/driver_ledger_entries_kind_check/);
 
     // A ride booked before commission snapshots gets 15% of trip + surge from its quote's lines, rounded up once,
-    // plus the whole fee: (10100 + 5000) × 15% = 2265 → 2300, + 500. Cards read 1500 bp. Undo six times: staff auth, history indexes,
+    // plus the whole fee: (10100 + 5000) × 15% = 2265 → 2300, + 500. Cards read 1500 bp. Undo seven times: RBAC, staff auth, history indexes,
     // ratings, the ledger's driver index, driver_ledger_entries, rides_commission (each new migration adds one undo here).
+    await ds.undoLastMigration();
     await ds.undoLastMigration();
     await ds.undoLastMigration();
     await ds.undoLastMigration();
@@ -200,8 +392,9 @@ it('runs every migration up, down and up again', async () => {
     await expect(ds.query(ride, ['+85510000011', cutQuoteId, 1500, 15_700])).rejects.toThrow(/check constraint/);
 
     // A quote priced before surge reads 1.0x and receipt lines from its own card's fee (500 here, so a backfill
-    // that ignored the card would show). Undo seven times: staff auth, history indexes, ratings, the ledger's driver index,
+    // that ignored the card would show). Undo eight times: RBAC, staff auth, history indexes, ratings, the ledger's driver index,
     // driver_ledger_entries, rides_commission, quotes_surge (each new migration adds one undo here).
+    await ds.undoLastMigration();
     await ds.undoLastMigration();
     await ds.undoLastMigration();
     await ds.undoLastMigration();
@@ -225,8 +418,9 @@ it('runs every migration up, down and up again', async () => {
     ]);
 
     // A quote priced before rate cards existed points at the seeded card of its vehicle type afterwards, and
-    // reads duration 0, the duration it was priced with. Undo ten times: staff auth, history indexes, ratings, the ledger's driver index,
+    // reads duration 0, the duration it was priced with. Undo eleven times: RBAC, staff auth, history indexes, ratings, the ledger's driver index,
     // driver_ledger_entries, rides_commission, quotes_surge, the created_at index, quotes.duration_s, then rate cards (each new migration adds one undo here).
+    await ds.undoLastMigration();
     await ds.undoLastMigration();
     await ds.undoLastMigration();
     await ds.undoLastMigration();
@@ -250,8 +444,9 @@ it('runs every migration up, down and up again', async () => {
     ]);
 
     // A phone registered before the locale column existed must read English after the migration.
-    // Undo eleven times: staff auth, history indexes, ratings, the ledger's driver index, driver_ledger_entries, rides_commission, quotes_surge,
+    // Undo twelve times: RBAC, staff auth, history indexes, ratings, the ledger's driver index, driver_ledger_entries, rides_commission, quotes_surge,
     // the created_at index, quotes.duration_s, rate cards, then the locale column (each new migration adds one undo here).
+    await ds.undoLastMigration();
     await ds.undoLastMigration();
     await ds.undoLastMigration();
     await ds.undoLastMigration();
