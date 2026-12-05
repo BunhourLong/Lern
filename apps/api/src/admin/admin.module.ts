@@ -8,6 +8,9 @@ import { AdminAuditService } from './admin-audit.service';
 import { AdminRolesController } from './admin-roles.controller';
 import { AdminRolesRepository } from './admin-roles.repository';
 import { AdminRolesService } from './admin-roles.service';
+import { AdminStaffController } from './admin-staff.controller';
+import { AdminStaffRepository } from './admin-staff.repository';
+import { AdminStaffService } from './admin-staff.service';
 import { DevStaffMfaProvider } from './dev-staff-mfa.provider';
 import { deriveMfaStateKey } from './domain/mfa-state';
 import { DUO_CLIENT, DuoStaffMfaProvider } from './duo-staff-mfa.provider';
@@ -37,12 +40,14 @@ export class AdminModule {
     if (!config.ADMIN_ENABLED) throw new Error('AdminModule needs ADMIN_ENABLED=true');
     return {
       module: AdminModule,
-      controllers: [StaffAuthController, AdminRolesController, AdminAuditController],
+      controllers: [StaffAuthController, AdminRolesController, AdminAuditController, AdminStaffController],
       providers: [
         AdminAuditRepository,
         AdminAuditService,
         AdminRolesRepository,
         AdminRolesService,
+        AdminStaffRepository,
+        AdminStaffService,
         StaffAuthRepository,
         StaffAuthService,
         ...mfaProviders(config),

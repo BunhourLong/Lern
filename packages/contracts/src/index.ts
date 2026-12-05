@@ -19,3 +19,4 @@ export * from './admin-auth.schema';
 export * from './admin-rbac.schema';
 export * from './admin-roles.schema';
 export * from './admin-audit.schema';
+export * from './admin-staff.schema';

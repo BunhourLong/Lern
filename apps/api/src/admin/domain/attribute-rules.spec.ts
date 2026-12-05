@@ -3,7 +3,9 @@ import {
   canAssignRolesToStaff,
   canInviteRole,
   canManageRole,
+  canManageStaffAccount,
   canRevealPhone,
+  hasOtherActiveSuperAdmin,
   isSelfAction,
   isWithinRideWindow,
   maskPhone,
@@ -293,5 +295,75 @@ describe('escalation', () => {
 
   it('asks for a written reason on exactly the four sensitive permissions', () => {
     expect(ADMIN_PERMISSIONS.filter(requiresWrittenReason)).toEqual(['drivers.ban', 'users.phone.reveal', 'ledger.adjust', 'roles.manage']);
+  });
+});
+
+describe('managing a staff account (disable, enable, linked user, sessions)', () => {
+  const target = (roles: StaffRole[], extra: { id?: string; isSuperAdmin?: boolean } = {}) => ({
+    id: OTHER,
+    isSuperAdmin: roles.some((r) => r.slug === 'super_admin'),
+    roles,
+    ...extra,
+  });
+
+  it('needs staff.manage and never acts on the own account, in any case spelling', () => {
+    const manager = actor([plus(ROLES.ops_admin, 'staff.manage')]);
+    expect(canManageStaffAccount(manager, target([ROLES.customer_service]))).toBe(true);
+    expect(canManageStaffAccount(actor([ROLES.ops_admin]), target([ROLES.customer_service]))).toBe(false);
+    for (const id of [ME, ME.toUpperCase(), MY_USER.toUpperCase()]) {
+      expect(canManageStaffAccount(manager, target([], { id }))).toBe(false);
+      expect(canManageStaffAccount(actor([ROLES.super_admin]), target([], { id }))).toBe(false);
+    }
+  });
+
+  it('lets the super admin manage anyone else, another super admin included', () => {
+    const sa = actor([ROLES.super_admin]);
+    expect(canManageStaffAccount(sa, target([ROLES.super_admin]))).toBe(true);
+    expect(canManageStaffAccount(sa, target([ROLES.finance, ROLES.ops_admin]))).toBe(true);
+  });
+
+  it('keeps everyone else off a super admin: by the flag alone or by the role alone', () => {
+    const everything = actor([role('everything', [...ADMIN_PERMISSIONS])]);
+    expect(canManageStaffAccount(everything, target([], { isSuperAdmin: true }))).toBe(false);
+    expect(canManageStaffAccount(everything, target([ROLES.super_admin], { isSuperAdmin: false }))).toBe(false);
+    expect(canManageStaffAccount(everything, target([{ ...role('fixed', []), isSystem: true }]))).toBe(false);
+    expect(canManageStaffAccount(everything, target([ROLES.finance]))).toBe(true);
+  });
+
+  it('manages only staff whose every role is within the manager’s own permissions', () => {
+    const manager = actor([plus(ROLES.ops_admin, 'staff.manage')]);
+    expect(canManageStaffAccount(manager, target([]))).toBe(true); // roleless
+    expect(canManageStaffAccount(manager, target([ROLES.ops_admin]))).toBe(true); // equal
+    expect(canManageStaffAccount(manager, target([ROLES.customer_service, ROLES.ops_admin]))).toBe(true); // subset
+    expect(canManageStaffAccount(manager, target([ROLES.finance]))).toBe(false); // ledger.view not held
+    expect(canManageStaffAccount(manager, target([ROLES.customer_service, ROLES.finance]))).toBe(false);
+  });
+
+  it('keeps a 90-day customer service manager off staff who see older rides', () => {
+    const cs90 = actor([plus(ROLES.customer_service, 'staff.manage')]);
+    expect(canManageStaffAccount(cs90, target([ROLES.customer_service]))).toBe(true);
+    expect(canManageStaffAccount(cs90, target([role('ride_reader', ['rides.view'])]))).toBe(false);
+  });
+
+  it('keeps a manager off staff carrying invite delegations the manager cannot use', () => {
+    const dormant = role('dormant', ['users.view'], ['r-ops']);
+    expect(canManageStaffAccount(actor([plus(ROLES.ops_admin, 'staff.manage')]), target([dormant]))).toBe(false); // no staff.invite
+    const narrow = actor([{ ...plus(ROLES.ops_admin, 'staff.manage', 'staff.invite'), invitableRoleIds: ['r-cs'] }]);
+    expect(canManageStaffAccount(narrow, target([dormant]))).toBe(false); // r-ops not delegated to the manager
+    const covering = actor([{ ...plus(ROLES.ops_admin, 'staff.manage', 'staff.invite'), invitableRoleIds: ['r-ops'] }]);
+    expect(canManageStaffAccount(covering, target([dormant]))).toBe(true);
+  });
+});
+
+describe('the last active super admin', () => {
+  const SA2 = '9d2a1c3b-4e5f-4a6b-8c7d-0e1f2a3b4c5d';
+
+  it('is someone other than the target, compared as uuids', () => {
+    expect(hasOtherActiveSuperAdmin([ME, SA2], SA2)).toBe(true);
+    expect(hasOtherActiveSuperAdmin([ME.toUpperCase(), SA2], SA2.toUpperCase())).toBe(true);
+    expect(hasOtherActiveSuperAdmin([SA2], SA2)).toBe(false);
+    expect(hasOtherActiveSuperAdmin([SA2.toUpperCase()], SA2)).toBe(false);
+    expect(hasOtherActiveSuperAdmin([], SA2)).toBe(false);
+    expect(hasOtherActiveSuperAdmin(['nope'], SA2)).toBe(false);
   });
 });

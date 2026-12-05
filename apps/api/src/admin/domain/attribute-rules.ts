@@ -130,6 +130,26 @@ export function canAssignRolesToStaff(
   return [...currentTargetRoles, ...added].every((r) => holdsAll(actor, r.permissions) && withinRideScope(actor, r) && withinInviteScope(actor, r));
 }
 
+// isSuperAdmin fails closed for a target: the flag or the role (either alone still protects the account)
+export type StaffAccountTarget = { id: string; isSuperAdmin: boolean; roles: readonly StaffRole[] };
+
+// Disable, enable, linked user, session kills: no one manages an account holding more than they do
+export function canManageStaffAccount(actor: StaffActor, target: StaffAccountTarget): boolean {
+  if (!actor.permissions.includes('staff.manage') || isSelfAction(actor, target.id)) return false;
+  if (actor.isSuperAdmin) return true;
+  if (target.isSuperAdmin || target.roles.some(isFixedRole)) return false;
+  return target.roles.every((r) => holdsAll(actor, r.permissions) && withinRideScope(actor, r) && withinInviteScope(actor, r));
+}
+
+// Disabling the target still leaves an active super admin to run the panel
+export function hasOtherActiveSuperAdmin(activeSuperAdminIds: readonly string[], targetId: string): boolean {
+  const t = canonicalUuid(targetId);
+  return activeSuperAdminIds.some((id) => {
+    const c = canonicalUuid(id);
+    return c !== null && c !== t;
+  });
+}
+
 export function requiresWrittenReason(permission: string): boolean {
   return (REASON_REQUIRED_PERMISSIONS as readonly string[]).includes(permission);
 }

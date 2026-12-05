@@ -161,9 +161,13 @@ export class StaffAuthRepository {
     await this.db.query(`UPDATE staff_sessions SET revoked_at = now() WHERE id = $1 AND revoked_at IS NULL`, [sessionId]);
   }
 
+  // Locks the live sessions in id order, as AdminStaffRepository does: a self logout-all and an admin revoke-all or
+  // disable queue instead of deadlocking
   async revokeAllSessions(staffUserId: string): Promise<void> {
-    await this.db.query(`UPDATE staff_sessions SET revoked_at = now() WHERE staff_user_id = $1 AND revoked_at IS NULL`, [
-      staffUserId,
-    ]);
+    await this.db.query(
+      `WITH locked AS (SELECT id FROM staff_sessions WHERE staff_user_id = $1 AND revoked_at IS NULL ORDER BY id FOR UPDATE)
+       UPDATE staff_sessions s SET revoked_at = now() FROM locked WHERE s.id = locked.id`,
+      [staffUserId],
+    );
   }
 }

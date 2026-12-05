@@ -49,8 +49,11 @@ export class AdminRolesService {
     try {
       return await this.db.transaction(async (tx) => {
         const actorRoleIds = await this.lockActor(tx, staffUserId);
-        // Shared: neither the actor's roles nor an assigner change or go before this commits
-        const locked = await this.roles.lock(tx, unique([...actorRoleIds, ...dto.assignableByRoleIds]), 'SHARE');
+        // Neither the actor's roles nor an assigner change or go before this commits. Assigners gain an outbound delegation
+        // (invitableRoleIds), so they are locked for update: a staff write holding them shared (AdminStaffService) then
+        // reads them all before or all after this one, never half. Same level 2 statement, so the lock order holds.
+        const mode = dto.assignableByRoleIds.length > 0 ? 'UPDATE' : 'SHARE';
+        const locked = await this.roles.lock(tx, unique([...actorRoleIds, ...dto.assignableByRoleIds]), mode);
         const actor = await this.loadActor(tx, staffUserId);
         if (!canManageRole(actor, null, dto.permissions, dto.slug, dto.assignableByRoleIds.length > 0)) throw new ForbiddenException();
         checkAssigners(dto.assignableByRoleIds, locked);
