@@ -6,6 +6,7 @@ export const IS_ADMIN = 'admin:route';
 export const IS_STAFF_PUBLIC = 'admin:public';
 export const IS_STAFF_SELF = 'admin:self';
 export const REQUIRED_PERMISSIONS = 'admin:permissions';
+export const REQUIRED_ANY_PERMISSIONS = 'admin:any-permissions';
 export const ADMIN_RULES = 'admin:rules';
 
 // Loaded fresh from the database on every request, so a revoked role or permission counts from the next one
@@ -26,6 +27,9 @@ export const StaffSelfRoute = () => SetMetadata(IS_STAFF_SELF, true);
 
 // The caller must hold every one listed
 export const RequirePermission = (first: AdminPermission, ...rest: AdminPermission[]) => SetMetadata(REQUIRED_PERMISSIONS, [first, ...rest]);
+
+// The caller must hold at least one listed; next to @RequirePermission, both must pass
+export const RequireAnyPermission = (first: AdminPermission, ...rest: AdminPermission[]) => SetMetadata(REQUIRED_ANY_PERMISSIONS, [first, ...rest]);
 
 // Appends rather than replaces, so stacked @AdminRule decorators all run; the guard merges class and handler rules too
 export const AdminRule =

@@ -94,16 +94,20 @@ export function canInviteRole(actor: StaffActor, targetRole: { slug: string; isS
 }
 
 // existingRole null = create; nextSlug null (with no permissions) = delete. No one edits a role holding more than they do.
+// assignableByChanged: the write sets, changes or (by deleting the role) wipes who may invite into it, which only the
+// super admin decides
 export function canManageRole(
   actor: StaffActor,
   existingRole: Pick<StaffRole, 'slug' | 'isSystem' | 'permissions' | 'invitableRoleIds'> | null,
   nextPermissions: readonly AdminPermission[],
   nextSlug: string | null,
+  assignableByChanged = false,
 ): boolean {
   if (!actor.permissions.includes('roles.manage')) return false;
   if ((existingRole && isFixedRole(existingRole)) || nextSlug === SUPER_ADMIN_ROLE_SLUG) return false;
   if (nextSlug === null && (!existingRole || nextPermissions.length > 0)) return false;
   if (nextSlug !== null && !staffRoleSlugSchema.safeParse(nextSlug).success) return false;
+  if (assignableByChanged && !actor.isSuperAdmin) return false;
   if (actor.isSuperAdmin) return true;
   if (existingRole && !(holdsAll(actor, existingRole.permissions) && withinRideScope(actor, existingRole) && withinInviteScope(actor, existingRole))) {
     return false;

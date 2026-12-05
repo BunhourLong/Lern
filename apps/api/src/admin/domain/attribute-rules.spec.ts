@@ -224,6 +224,22 @@ describe('escalation', () => {
     expect(canManageRole(covering, delegator, [], null)).toBe(true);
   });
 
+  // Who may invite into a role (its assignableByRoleIds) is the super admin's call: a create naming assigners, an
+  // edit changing them, or a delete that would cascade them away
+  it('lets only the super admin set, change or wipe who may invite into a role', () => {
+    const manager = actor([plus(ROLES.customer_service, 'roles.manage')]);
+    const small = role('cs_lite', ['users.view']);
+    const sa = actor([ROLES.super_admin]);
+    expect(canManageRole(manager, null, ['users.view'], 'cs_lite', true)).toBe(false); // create
+    expect(canManageRole(manager, small, ['users.view'], 'cs_lite', true)).toBe(false); // update
+    expect(canManageRole(manager, small, [], null, true)).toBe(false); // delete
+    expect(canManageRole(manager, small, ['users.view'], 'cs_lite', false)).toBe(true);
+    expect(canManageRole(sa, null, ['users.view'], 'cs_lite', true)).toBe(true);
+    expect(canManageRole(sa, small, ['users.view'], 'cs_lite', true)).toBe(true);
+    expect(canManageRole(sa, small, [], null, true)).toBe(true);
+    expect(canManageRole(sa, ROLES.super_admin, [], null, true)).toBe(false);
+  });
+
   it('keeps a 90-day assigner within the window, and only the super admin touches a super admin', () => {
     const cs90 = actor([plus(ROLES.customer_service, 'staff.manage')]);
     const rideReader = role('ride_reader', ['rides.view']);

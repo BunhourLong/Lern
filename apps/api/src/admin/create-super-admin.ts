@@ -1,6 +1,7 @@
 import { staffEmailSchema, SUPER_ADMIN_ROLE_SLUG } from '@lern/contracts';
 import type { DataSource } from 'typeorm';
 import { z } from 'zod';
+import { pgErrorCode, PG_UNIQUE_VIOLATION } from '../shared/database/pg-error';
 import { hashPassword } from './domain/password';
 
 const superAdminSchema = z.object({
@@ -37,9 +38,8 @@ export async function createSuperAdmin(
       return { id };
     });
   } catch (err) {
-    const { code, message } = err as { code?: string; message: string };
     // The driver's error carries the query parameters, password hash included, so it never travels on as a `cause`
     // eslint-disable-next-line preserve-caught-error
-    throw new Error(code === '23505' ? `A staff user with email ${email} already exists` : `Could not create the staff user: ${message}`);
+    throw new Error(pgErrorCode(err) === PG_UNIQUE_VIOLATION ? `A staff user with email ${email} already exists` : `Could not create the staff user: ${(err as Error).message}`);
   }
 }

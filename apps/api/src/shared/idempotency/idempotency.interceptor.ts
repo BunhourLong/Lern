@@ -19,6 +19,7 @@ type Req = {
   headers: Record<string, string | string[] | undefined>;
   body: unknown;
   user?: { id: string };
+  staff?: { staffUserId: string };
 };
 type Id = [scope: string, key: string];
 
@@ -40,7 +41,7 @@ function open(sealed: Buffer, key: Buffer): unknown {
   return JSON.parse(Buffer.concat([decipher.update(sealed.subarray(28)), decipher.final()]).toString());
 }
 
-// Runs after the guards (so req.user is set) and before validation. Only successes are stored; a failed
+// Runs after the guards (so req.user or req.staff is set) and before validation. Only successes are stored; a failed
 // request releases its key, so the client can retry it once the problem is fixed.
 @Injectable()
 export class IdempotencyInterceptor implements NestInterceptor {
@@ -53,7 +54,8 @@ export class IdempotencyInterceptor implements NestInterceptor {
     const parsed = idempotencyKeySchema.safeParse(header);
     if (!parsed.success) throw new BadRequestException('Idempotency-Key must be a UUID');
 
-    const id: Id = [req.user?.id ?? 'public', parsed.data];
+    // Staff ids get a prefix: staff and app users are different tables, and their keys must never meet
+    const id: Id = [req.staff ? `staff:${req.staff.staffUserId}` : (req.user?.id ?? 'public'), parsed.data];
     const material = JSON.stringify([req.method, req.originalUrl, ...id, req.body]);
     const requestHash = derive('request', material);
     const claimed = await this.db.query<unknown[]>(

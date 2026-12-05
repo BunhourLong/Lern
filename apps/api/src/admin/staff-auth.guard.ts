@@ -15,6 +15,7 @@ import {
   IS_ADMIN,
   IS_STAFF_PUBLIC,
   IS_STAFF_SELF,
+  REQUIRED_ANY_PERMISSIONS,
   REQUIRED_PERMISSIONS,
   type StaffSessionContext,
 } from './admin.decorators';
@@ -33,7 +34,8 @@ function sameToken(header: string | string[] | undefined, expected: string): boo
 
 // Registered globally (APP_GUARD) by AdminModule: @AdminRoute() routes need a live staff session cookie, and
 // mutating ones also the session's CSRF token in X-CSRF-Token (SameSite=Lax alone still lets top-level POSTs through).
-// Then deny by default: every listed permission (@RequirePermission), or a @StaffSelfRoute(), and every @AdminRule.
+// Then deny by default: every listed permission (@RequirePermission) and one of @RequireAnyPermission, whichever are
+// present, or else a @StaffSelfRoute(); and every @AdminRule.
 @Injectable()
 export class StaffAuthGuard implements CanActivate {
   constructor(
@@ -44,6 +46,8 @@ export class StaffAuthGuard implements CanActivate {
   async canActivate(ctx: ExecutionContext): Promise<boolean> {
     const targets = [ctx.getHandler(), ctx.getClass()];
     if (!this.reflector.getAllAndOverride<boolean>(IS_ADMIN, targets)) return true;
+    // Staff answers, refusals included, carry sessions, CSRF tokens or admin data: never cached
+    ctx.switchToHttp().getResponse<{ setHeader?: (name: string, value: string) => void }>().setHeader?.('Cache-Control', 'no-store');
     if (this.reflector.getAllAndOverride<boolean>(IS_STAFF_PUBLIC, targets)) return true;
 
     const req = ctx.switchToHttp().getRequest<IncomingMessage & { staff?: StaffSessionContext; params?: Record<string, unknown> }>();
@@ -55,8 +59,10 @@ export class StaffAuthGuard implements CanActivate {
       throw new ForbiddenException();
     }
     const required = this.reflector.getAllAndOverride<AdminPermission[] | undefined>(REQUIRED_PERMISSIONS, targets);
-    if (required?.length) {
-      if (!required.every((p) => session.permissions.includes(p))) throw new ForbiddenException();
+    const anyOf = this.reflector.getAllAndOverride<AdminPermission[] | undefined>(REQUIRED_ANY_PERMISSIONS, targets);
+    const holds = (p: AdminPermission) => session.permissions.includes(p);
+    if (required?.length || anyOf?.length) {
+      if (!(required ?? []).every(holds) || (anyOf?.length && !anyOf.some(holds))) throw new ForbiddenException();
     } else if (!this.reflector.getAllAndOverride<boolean>(IS_STAFF_SELF, targets)) {
       throw new ForbiddenException(); // unannotated: refused even to the super admin
     }

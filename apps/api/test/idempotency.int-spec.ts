@@ -1,9 +1,11 @@
 import type { Quote, TokenPair } from '@lern/contracts';
 import { HttpStatus, type INestApplication } from '@nestjs/common';
-import { randomUUID } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import request from 'supertest';
 import type { App } from 'supertest/types';
 import { DataSource } from 'typeorm';
+import { createSuperAdmin } from '../src/admin/create-super-admin';
+import { hashSessionToken } from '../src/admin/staff-auth.service';
 import { type Actor, bootApp, signIn } from './support/actors';
 
 let app: INestApplication<App>;
@@ -23,7 +25,7 @@ const refresh = (refreshToken: string, key?: string) => {
 };
 
 beforeAll(async () => {
-  app = await (await bootApp()).init();
+  app = await (await bootApp({}, { ADMIN_ENABLED: true, STAFF_MFA_PROVIDER: 'dev' })).init();
 });
 
 afterAll(() => app.close());
@@ -126,5 +128,70 @@ describe('Idempotency-Key on POST /drivers/me', () => {
     const retry = await apply();
     expect([first.status, retry.status]).toEqual([HttpStatus.CREATED, HttpStatus.CREATED]);
     expect(retry.body).toEqual(first.body);
+  });
+});
+
+describe('Idempotency-Key on staff routes', () => {
+  type Staff = { id: string; cookie: string; csrf: string };
+  // A super admin with a live session straight in the table (no login round trip)
+  async function staff(): Promise<Staff> {
+    const { id } = await createSuperAdmin(db(), { email: `sa-${randomUUID()}@lern.example`, displayName: 'SA', password: 'correct horse battery' });
+    const raw = randomBytes(32).toString('base64url');
+    const csrf = randomBytes(32).toString('base64url');
+    await db().query(
+      `INSERT INTO staff_sessions (staff_user_id, token_hash, csrf_token, expires_at) VALUES ($1, $2, $3, now() + interval '8 hours')`,
+      [id, hashSessionToken(raw), csrf],
+    );
+    return { id, cookie: `lern_staff=${raw}`, csrf };
+  }
+  const slug = () => `i_${randomUUID().replaceAll('-', '').slice(0, 20)}`;
+  const write = (s: Staff, method: 'post' | 'delete', path: string, key: string, body: object) =>
+    http()[method](path).set('cookie', s.cookie).set('x-csrf-token', s.csrf).set('Idempotency-Key', key).send(body);
+  const createRole = (s: Staff, key: string, roleSlug: string) =>
+    write(s, 'post', '/admin/roles', key, { slug: roleSlug, name: 'Idem', permissions: ['users.view'], reason: 'test' });
+  const audits = async (targetId: string) =>
+    (await db().query<{ action: string }[]>('SELECT action FROM admin_audit_log WHERE target_id = $1 ORDER BY id', [targetId])).map((r) => r.action);
+
+  it('scopes keys per staff member, so two staff sharing a key both get their own write', async () => {
+    const [a, b] = [await staff(), await staff()];
+    const key = randomUUID();
+    const [slugA, slugB] = [slug(), slug()];
+    const first = await createRole(a, key, slugA);
+    const second = await createRole(b, key, slugB);
+    expect([first.status, second.status]).toEqual([HttpStatus.CREATED, HttpStatus.CREATED]);
+    expect((second.body as { slug: string }).slug).toBe(slugB);
+    expect(await db().query('SELECT slug FROM staff_roles WHERE slug = ANY($1::text[]) ORDER BY slug', [[slugA, slugB]])).toEqual(
+      [slugA, slugB].sort().map((s) => ({ slug: s })),
+    );
+  });
+
+  it('replays the 201 for the same staff member, with one role and one audit line', async () => {
+    const s = await staff();
+    const key = randomUUID();
+    const roleSlug = slug();
+    const first = await createRole(s, key, roleSlug);
+    const retry = await createRole(s, key, roleSlug);
+    expect([first.status, retry.status]).toEqual([HttpStatus.CREATED, HttpStatus.CREATED]);
+    expect(retry.body).toEqual(first.body);
+    const id = (first.body as { id: string }).id;
+    expect(await db().query('SELECT count(*)::int AS n FROM staff_roles WHERE slug = $1', [roleSlug])).toEqual([{ n: 1 }]);
+    expect(await audits(id)).toEqual(['role.create']);
+  });
+
+  it('is 422 when the same staff member reuses a key for a different body', async () => {
+    const s = await staff();
+    const key = randomUUID();
+    await createRole(s, key, slug()).expect(201);
+    expect((await createRole(s, key, slug())).status).toBe(HttpStatus.UNPROCESSABLE_ENTITY);
+  });
+
+  it('replays the 204 of a delete', async () => {
+    const s = await staff();
+    const id = ((await createRole(s, randomUUID(), slug()).expect(201)).body as { id: string }).id;
+    const key = randomUUID();
+    const del = () => write(s, 'delete', `/admin/roles/${id}`, key, { reason: 'gone' });
+    expect((await del()).status).toBe(HttpStatus.NO_CONTENT);
+    expect((await del()).status).toBe(HttpStatus.NO_CONTENT);
+    expect(await audits(id)).toEqual(['role.create', 'role.delete']);
   });
 });

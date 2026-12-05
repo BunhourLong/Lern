@@ -2,7 +2,12 @@ import { Client } from '@duosecurity/duo_universal';
 import { DynamicModule, Module, type Provider } from '@nestjs/common';
 import { APP_GUARD } from '@nestjs/core';
 import type { Config } from '../shared/config/env';
+import { AdminAuditController } from './admin-audit.controller';
 import { AdminAuditRepository } from './admin-audit.repository';
+import { AdminAuditService } from './admin-audit.service';
+import { AdminRolesController } from './admin-roles.controller';
+import { AdminRolesRepository } from './admin-roles.repository';
+import { AdminRolesService } from './admin-roles.service';
 import { DevStaffMfaProvider } from './dev-staff-mfa.provider';
 import { deriveMfaStateKey } from './domain/mfa-state';
 import { DUO_CLIENT, DuoStaffMfaProvider } from './duo-staff-mfa.provider';
@@ -32,9 +37,12 @@ export class AdminModule {
     if (!config.ADMIN_ENABLED) throw new Error('AdminModule needs ADMIN_ENABLED=true');
     return {
       module: AdminModule,
-      controllers: [StaffAuthController],
+      controllers: [StaffAuthController, AdminRolesController, AdminAuditController],
       providers: [
         AdminAuditRepository,
+        AdminAuditService,
+        AdminRolesRepository,
+        AdminRolesService,
         StaffAuthRepository,
         StaffAuthService,
         ...mfaProviders(config),
