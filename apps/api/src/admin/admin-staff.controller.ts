@@ -15,8 +15,9 @@ import {
   UpdateStaffLinkedUserDto,
 } from './dto/admin-staff.dto';
 
-// Staff accounts: read with staff.view; every write needs staff.manage, never on the own account (noSelfStaff runs
-// before ParseUUIDPipe, so the service re-checks on the parsed id). The ip is the socket peer (see StaffAuthController).
+// Staff accounts: read with staff.view; every write needs staff.manage (plus staff.view when it answers with the account),
+// never on the own account (noSelfStaff runs before ParseUUIDPipe, so the service re-checks on the parsed id). The ip is
+// the socket peer (see StaffAuthController).
 @AdminRoute()
 @Controller('admin/staff')
 export class AdminStaffController {
@@ -38,7 +39,7 @@ export class AdminStaffController {
 
   @Post(':id/disable')
   @HttpCode(HttpStatus.OK)
-  @RequirePermission('staff.manage')
+  @RequirePermission('staff.view', 'staff.manage')
   @AdminRule(noSelfStaff('id'))
   @Idempotent()
   @ZodSerializerDto(StaffAccountDetailDto)
@@ -53,7 +54,7 @@ export class AdminStaffController {
 
   @Post(':id/enable')
   @HttpCode(HttpStatus.OK)
-  @RequirePermission('staff.manage')
+  @RequirePermission('staff.view', 'staff.manage')
   @AdminRule(noSelfStaff('id'))
   @Idempotent()
   @ZodSerializerDto(StaffAccountDetailDto)
@@ -67,7 +68,7 @@ export class AdminStaffController {
   }
 
   @Put(':id/roles')
-  @RequirePermission('staff.manage')
+  @RequirePermission('staff.view', 'staff.manage')
   @AdminRule(noSelfStaff('id'))
   @Idempotent()
   @ZodSerializerDto(StaffAccountDetailDto)
@@ -81,7 +82,7 @@ export class AdminStaffController {
   }
 
   @Patch(':id/linked-user')
-  @RequirePermission('staff.manage')
+  @RequirePermission('staff.view', 'staff.manage')
   @AdminRule(noSelfStaff('id'))
   @Idempotent()
   @ZodSerializerDto(StaffAccountDetailDto)

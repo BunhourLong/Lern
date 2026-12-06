@@ -29,13 +29,13 @@ const me = (s: Staff) => get('/admin/auth/me', s);
 const slug = () => `r_${randomUUID().replaceAll('-', '').slice(0, 20)}`;
 
 // A live session straight in the table: no login round trip, so this suite never touches the login rate limits
-async function sessionFor(staffUserId: string, extra = ''): Promise<Staff> {
+async function sessionFor(staffUserId: string, extra = '', sessionId?: string): Promise<Staff> {
   const raw = randomBytes(32).toString('base64url');
   const csrf = randomBytes(32).toString('base64url');
   const [{ id }] = await sql<{ id: string }[]>(
-    `INSERT INTO staff_sessions (staff_user_id, token_hash, csrf_token, expires_at, created_ip, user_agent)
-     VALUES ($1, $2, $3, now() + interval '8 hours', '203.0.113.7', 'probe') RETURNING id`,
-    [staffUserId, hashSessionToken(raw), csrf],
+    `INSERT INTO staff_sessions (id, staff_user_id, token_hash, csrf_token, expires_at, created_ip, user_agent)
+     VALUES (coalesce($4::uuid, gen_random_uuid()), $1, $2, $3, now() + interval '8 hours', '203.0.113.7', 'probe') RETURNING id`,
+    [staffUserId, hashSessionToken(raw), csrf, sessionId ?? null],
   );
   if (extra) await sql(`UPDATE staff_sessions SET ${extra} WHERE id = $1`, [id]);
   return { id: staffUserId, cookie: `lern_staff=${raw}`, csrf, sessionId: id };
@@ -114,15 +114,16 @@ async function inTx(fn: (qr: QueryRunner) => Promise<void>): Promise<void> {
   }
 }
 
-// Waits until `n` statements wait on a lock (counted from another connection); fails if a racer answers first,
-// which means it never waited for the lock it should take
-async function blocked(pending: Promise<unknown>[], n: number): Promise<void> {
+// Waits until `n` statements wait on a lock (counted from another connection, only those LIKE `queryLike` when given);
+// fails if a racer answers first, which means it never waited for the lock it should take
+async function blocked(pending: Promise<unknown>[], n: number, queryLike = '%'): Promise<void> {
   let done = false;
   for (const p of pending) void p.then(() => (done = true), () => (done = true));
   for (const end = Date.now() + 10_000; ; ) {
     if (done) throw new Error('answered without waiting for the lock');
     const [{ waiting }] = await sql<{ waiting: number }[]>(
-      `SELECT count(*)::int AS waiting FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'`,
+      `SELECT count(*)::int AS waiting FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock' AND query LIKE $1`,
+      [queryLike],
     );
     if (waiting === n) return;
     if (Date.now() > end) throw new Error(`not all ${n} racers blocked (${waiting})`);
@@ -201,6 +202,22 @@ describe('guard', () => {
     expect(await audit(target.id)).toEqual([]);
   });
 
+  it('keeps the writes that answer with the account to staff.view and staff.manage, checked before the lookup', async () => {
+    const target = await staffWith([]);
+    const noView = await staffWithPerms('staff.manage', 'staff.invite', 'users.view');
+    for (const id of [target.id, randomUUID()]) {
+      for (const [method, path, body] of WRITES(id).slice(0, 4)) {
+        expect([path, (await send(noView, method, path, body)).status]).toEqual([path, HttpStatus.FORBIDDEN]);
+      }
+    }
+    expect(await account(target.id)).toEqual({ status: 'active', disabled: false, linkedUserId: null });
+    expect(await assignments(target.id)).toEqual([]);
+    expect(await audit(target.id)).toEqual([]);
+    // Ending sessions answers with no account detail: staff.manage alone still does it
+    expect((await send(noView, 'delete', `/admin/staff/${target.id}/sessions/${target.sessionId}`)).status).toBe(HttpStatus.NO_CONTENT);
+    expect((await send(noView, 'post', `/admin/staff/${target.id}/sessions/revoke-all`, {})).status).toBe(HttpStatus.OK);
+  });
+
   it('refuses every write on the own account, in any case spelling, even to the super admin', async () => {
     const sa = await superAdmin();
     for (const id of [sa.id, sa.id.toUpperCase()]) {
@@ -260,7 +277,12 @@ describe('reads', () => {
       expect(res.status).toBe(HttpStatus.OK);
       return sorted((res.body as AdminStaffListPage).items.map((i) => i.id));
     };
-    expect(await ids({ search: `${t}%` })).toEqual([pct.id]);
+    const { result: byPercent, queries } = await capturingSql(() => ids({ search: `${t}%` }));
+    expect(byPercent).toEqual([pct.id]);
+    // The literal search keeps its escape character spelled out in the SQL, not left to the LIKE default
+    const searches = queries.filter((q) => q.includes('ILIKE'));
+    expect(searches).toHaveLength(1);
+    expect(searches[0]).toContain(`u.email ILIKE $3 ESCAPE '\\' OR u.display_name ILIKE $3 ESCAPE '\\'`);
     expect(await ids({ search: `${t}_` })).toEqual([under.id]);
     expect(await ids({ search: `${t}\\` })).toEqual([slash.id]);
     expect(await ids({ search: `${t.toUpperCase()}-MAIL` })).toEqual([byEmail.id]);
@@ -764,7 +786,10 @@ describe('races', () => {
       const sa = await superAdmin();
       const target = await staffWith([]);
       const others: string[] = [];
-      for (let i = 0; i < 6; i++) others.push((await sessionFor(target.id)).sessionId);
+      // The first held session sorts before any gen_random_uuid() (version nibble 0 < 4): both bulk revokes, locking in id
+      // order, wait on it before they reach the cookie's session, which the logout-all guard still has to slide
+      const firstId = `00000000-0000-0000-0000-${String(round + 1).padStart(12, '0')}`;
+      for (let i = 0; i < 6; i++) others.push((await sessionFor(target.id, '', i === 0 ? firstId : undefined)).sessionId);
       const { result: res, queries } = await capturingSql(async () => {
         let racing!: Promise<request.Response>[];
         // Holds the target's other sessions; its own cookie's session stays free for its guard
@@ -774,7 +799,7 @@ describe('races', () => {
             send(sa, 'post', `/admin/staff/${target.id}/sessions/revoke-all`).then((r) => r),
             send(target, 'post', '/admin/auth/logout-all').then((r) => r),
           ];
-          await blocked(racing, 2);
+          await blocked(racing, 2, '%UPDATE staff_sessions s SET revoked_at%');
         });
         return Promise.all(racing);
       });
@@ -808,20 +833,34 @@ describe('authority checked after the locks', () => {
     expect(await sql('SELECT name FROM staff_roles WHERE id = $1', [edited])).toEqual([{ name: 'Probe' }]);
   });
 
-  it('refuses a disable whose staff.manage was revoked while it waited for the role lock', async () => {
-    const own = await customRole(['staff.manage', 'users.view']);
-    const m = await staffWith([own]);
-    const target = await staffWith([await customRole(['users.view'])]);
-    let pending!: Promise<request.Response>;
-    await inTx(async (qr) => {
-      await qr.query('SELECT 1 FROM staff_roles WHERE id = $1 FOR UPDATE', [own]);
-      pending = send(m, 'post', `/admin/staff/${target.id}/disable`, { reason: 'r' }).then((r) => r);
-      await blocked([pending], 1);
-      await qr.query(`DELETE FROM staff_role_permissions WHERE role_id = $1 AND permission = 'staff.manage'`, [own]);
-    });
-    expect((await pending).status).toBe(HttpStatus.FORBIDDEN);
-    expect(await account(target.id)).toMatchObject({ status: 'active' });
-    expect(await audit(target.id)).toEqual([]);
+  it('refuses a write whose staff.manage, or staff.view on one answering with the account, was revoked while it waited for the role lock', async () => {
+    const disable = (id: string) => sql(`UPDATE staff_users SET status = 'disabled', disabled_at = now() WHERE id = $1`, [id]);
+    // Each would succeed without the lost permission's check: enable meets a disabled target, linked-user a free app user
+    for (const [lost, method, action, body, prepare] of [
+      ['staff.manage', 'post', 'disable', { reason: 'r' }, undefined],
+      ['staff.view', 'post', 'disable', { reason: 'r' }, undefined],
+      ['staff.view', 'post', 'enable', {}, disable],
+      ['staff.view', 'put', 'roles', { roleIds: [], reason: 'r' }, undefined],
+      ['staff.view', 'patch', 'linked-user', { linkedUserId: await appUser() }, undefined],
+    ] as const) {
+      const own = await customRole(['staff.view', 'staff.manage', 'users.view']);
+      const m = await staffWith([own]);
+      const tgtRole = await customRole(['users.view']);
+      const target = await staffWith([tgtRole]);
+      await prepare?.(target.id);
+      const before = await account(target.id);
+      let pending!: Promise<request.Response>;
+      await inTx(async (qr) => {
+        await qr.query('SELECT 1 FROM staff_roles WHERE id = $1 FOR UPDATE', [own]);
+        pending = send(m, method, `/admin/staff/${target.id}/${action}`, body).then((r) => r);
+        await blocked([pending], 1);
+        await qr.query('DELETE FROM staff_role_permissions WHERE role_id = $1 AND permission = $2', [own, lost]);
+      });
+      expect([lost, action, (await pending).status]).toEqual([lost, action, HttpStatus.FORBIDDEN]);
+      expect(await account(target.id)).toEqual(before);
+      expect((await assignments(target.id)).map((a) => a.roleId)).toEqual([tgtRole]);
+      expect(await audit(target.id)).toEqual([]);
+    }
   });
 
   it('refuses a write whose actor was disabled, or lost staff.manage, while it waited for the account lock', async () => {

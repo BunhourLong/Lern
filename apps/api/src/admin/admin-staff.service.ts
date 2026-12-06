@@ -61,7 +61,7 @@ export class AdminStaffService {
   }
 
   async disable(actorId: string, rawId: string, reason: string, ip: string): Promise<StaffAccountDetail> {
-    return this.locked(actorId, rawId, { superAdmins: true }, async (tx, { target, lockedIds }) => {
+    return this.locked(actorId, rawId, { superAdmins: true, requireView: true }, async (tx, { target, lockedIds }) => {
       const superAdmins = await this.staff.effectiveSuperAdmins(tx, lockedIds);
       if (superAdmins.includes(target.id) && !hasOtherActiveSuperAdmin(superAdmins, target.id)) {
         throw new ConflictException('The last active super admin cannot be disabled');
@@ -80,7 +80,7 @@ export class AdminStaffService {
   }
 
   async enable(actorId: string, rawId: string, reason: string | undefined, ip: string): Promise<StaffAccountDetail> {
-    return this.locked(actorId, rawId, {}, async (tx, { target, row }) => {
+    return this.locked(actorId, rawId, { requireView: true }, async (tx, { target, row }) => {
       if (!(await this.staff.setStatus(tx, target.id, 'active'))) throw new ConflictException('Staff member is already active');
       await this.audit.append(tx, {
         ...this.entry(actorId, ip, 'staff.enable', target.id, reason),
@@ -92,7 +92,7 @@ export class AdminStaffService {
   }
 
   async replaceRoles(actorId: string, rawId: string, dto: ReplaceStaffRoles, ip: string): Promise<StaffAccountDetail> {
-    return this.locked(actorId, rawId, { nextRoleIds: dto.roleIds }, async (tx, { actor, target, nextRoles }) => {
+    return this.locked(actorId, rawId, { nextRoleIds: dto.roleIds, requireView: true }, async (tx, { actor, target, nextRoles }) => {
       if (!canAssignRolesToStaff(actor, target.id, target.roles, nextRoles)) throw new ForbiddenException();
       const remove = target.roles.filter((r) => !dto.roleIds.includes(r.id)).map((r) => r.id);
       const add = dto.roleIds.filter((id) => !target.roles.some((r) => r.id === id));
@@ -108,7 +108,7 @@ export class AdminStaffService {
 
   async setLinkedUser(actorId: string, rawId: string, dto: UpdateStaffLinkedUser, ip: string): Promise<StaffAccountDetail> {
     try {
-      return await this.locked(actorId, rawId, {}, async (tx, { actor, target, row }) => {
+      return await this.locked(actorId, rawId, { requireView: true }, async (tx, { actor, target, row }) => {
         // Linking the actor's own app account to someone else would let them act on it through that account
         if (dto.linkedUserId !== null && isSelfAction(actor, dto.linkedUserId)) throw new ForbiddenException();
         // A user another staff member holds now is refused before the UPDATE: two crossed swaps would otherwise each wait
@@ -155,7 +155,7 @@ export class AdminStaffService {
   private locked<T>(
     actorId: string,
     rawId: string,
-    opts: { superAdmins?: boolean; nextRoleIds?: readonly string[] },
+    opts: { superAdmins?: boolean; nextRoleIds?: readonly string[]; requireView?: boolean },
     write: (tx: EntityManager, locked: Locked) => Promise<T>,
   ): Promise<T> {
     const id = rawId.toLowerCase();
@@ -173,6 +173,8 @@ export class AdminStaffService {
       if (next.some((r) => !lockedRoles.some((l) => l.id === r))) throw new BadRequestException('roleIds names an unknown role');
       const actor = await this.roles.loadActor(tx, actorId);
       if (!actor) throw new UnauthorizedException();
+      // A write that answers with the account reads it too: the live role decides, as StaffAuthGuard does (no flag bypass)
+      if (opts.requireView && !actor.permissions.includes('staff.view')) throw new ForbiddenException();
       const roles = await this.staff.roles(tx, unique([...targetRoleIds, ...next]));
       const current = roles.filter((r) => targetRoleIds.includes(r.id));
       // Fail closed: the flag or the role alone still protects the account
