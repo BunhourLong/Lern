@@ -1,0 +1,37 @@
+import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { Navigate, Outlet } from 'react-router';
+import { strings } from '../strings/strings';
+import { ApiError, getSession, InvalidResponseError, meKey } from './api';
+
+export function useSession() {
+  const client = useQueryClient();
+  return useQuery({
+    queryKey: meKey,
+    queryFn: () => getSession(client),
+    refetchOnMount: false,
+    retry: (count, error) => count < 3 &&
+      !(error instanceof ApiError && error.status >= 400 && error.status < 500) &&
+      !(error instanceof InvalidResponseError),
+  });
+}
+
+export function SessionFeedback({ session }: { session: ReturnType<typeof useSession> }) {
+  const { checking, checkFailed, retry } = strings.auth;
+  return (
+    <main className="auth-main">
+      <title>{strings.app.title(session.isError ? checkFailed : checking)}</title>
+      {session.isError ? (
+        <>
+          <p role="alert">{checkFailed}</p>
+          <button className="auth-button" type="button" onClick={() => void session.refetch()}>{retry}</button>
+        </>
+      ) : <p role="status">{checking}</p>}
+    </main>
+  );
+}
+
+export function RequireSession() {
+  const session = useSession();
+  if (session.data === undefined) return <SessionFeedback session={session} />;
+  return session.data ? <Outlet /> : <Navigate to="/login" replace />;
+}

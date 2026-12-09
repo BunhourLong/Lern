@@ -74,6 +74,11 @@ a {
 
 .shell-header {
   grid-column: 1 / -1;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 16px;
   padding: 16px 24px;
   background: var(--surface);
   border-bottom: 1px solid var(--border);
@@ -143,4 +148,59 @@ a {
 
 .skip-link:focus {
   top: 8px;
+}
+
+.shell-header-error {
+  flex-basis: 100%;
+  margin: 0;
+}
+
+.auth-main {
+  max-width: 24rem;
+  margin-inline: auto;
+  padding: 2rem 1rem;
+}
+
+.auth-form,
+.auth-form label {
+  display: grid;
+}
+
+.auth-form {
+  gap: 1rem;
+}
+
+.auth-form label {
+  gap: 0.25rem;
+}
+
+.auth-form [role='alert'] {
+  margin: 0;
+}
+
+.auth-form input,
+.auth-button {
+  min-width: 0;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 8px 12px;
+  font: inherit;
+}
+
+.auth-form input {
+  color: var(--text);
+  background: var(--surface);
+}
+
+.auth-button {
+  color: var(--on-primary);
+  background: var(--primary);
+  border-color: var(--primary);
+  font-weight: 600;
+}
+
+.auth-button:disabled {
+  color: var(--text-muted);
+  background: var(--surface);
+  border-color: var(--border);
 }

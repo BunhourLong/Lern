@@ -1,13 +1,26 @@
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { createMemoryRouter, RouterProvider } from 'react-router';
 import { afterEach, expect, test } from 'vitest';
 import { routes } from './App';
+import { meKey } from './auth/api';
 import { strings } from './strings/strings';
 
 afterEach(cleanup);
 
-const renderAt = (path: string) =>
-  render(<RouterProvider router={createMemoryRouter(routes, { initialEntries: [path] })} />);
+function renderAt(path: string) {
+  const client = new QueryClient();
+  client.setQueryData(meKey, {
+    staff: { id: '123e4567-e89b-42d3-a456-426614174000', email: 'staff@lern.example', displayName: 'Staff', isSuperAdmin: false },
+    csrfToken: 'staff-csrf-token',
+  });
+
+  return render(
+    <QueryClientProvider client={client}>
+      <RouterProvider router={createMemoryRouter(routes, { initialEntries: [path] })} />
+    </QueryClientProvider>,
+  );
+}
 
 test('the shell has banner, navigation and main landmarks around the home page', () => {
   renderAt('/');

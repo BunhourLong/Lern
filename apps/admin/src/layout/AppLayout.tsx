@@ -1,9 +1,21 @@
+import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useRef } from 'react';
-import { NavLink, Outlet, useLocation } from 'react-router';
+import { NavLink, Outlet, useLocation, useNavigate } from 'react-router';
+import { logout } from '../auth/api';
 import { strings } from '../strings/strings';
 
 export function AppLayout() {
   const { pathname } = useLocation();
+  const client = useQueryClient();
+  const navigate = useNavigate();
+  const signOut = useMutation({
+    mutationFn: () => logout(client),
+    networkMode: 'always',
+    onSuccess: () => {
+      client.clear();
+      void navigate('/login', { replace: true });
+    },
+  });
   const main = useRef<HTMLElement>(null);
   const shown = useRef(pathname);
   // A client-side page change announces nothing by itself: move focus to the new content, never on first load
@@ -21,6 +33,10 @@ export function AppLayout() {
       </a>
       <header className="shell-header">
         <span className="shell-brand">{strings.app.name}</span>
+        <button className="auth-button" type="button" disabled={signOut.isPending} onClick={() => signOut.mutate()}>
+          {strings.auth.logout.action}
+        </button>
+        {signOut.isError && <p className="shell-header-error" role="alert">{strings.auth.logout.failed}</p>}
       </header>
       <nav className="shell-nav" aria-label={strings.nav.label}>
         <ul>

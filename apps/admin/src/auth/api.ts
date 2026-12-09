@@ -1,0 +1,89 @@
+import {
+  staffLoginResponseSchema,
+  staffMeResponseSchema,
+  type StaffLogin,
+  type StaffMeResponse,
+  type StaffMfaCallback,
+} from '@lern/contracts';
+import type { QueryClient } from '@tanstack/react-query';
+
+export const meKey = ['me'] as const;
+const mePath = '/admin/auth/me';
+const mfaCallbackPath = '/admin/auth/mfa/callback';
+
+export class ApiError extends Error {
+  constructor(readonly status: number) {
+    super(`Admin API returned HTTP ${status}`);
+  }
+}
+
+export class InvalidResponseError extends Error {}
+
+function json<T>(schema: { parse(value: unknown): T }) {
+  return async (response: Response): Promise<T> => {
+    try {
+      return schema.parse(await response.json());
+    } catch {
+      throw new InvalidResponseError();
+    }
+  };
+}
+
+async function request<T>(
+  client: QueryClient,
+  path: string,
+  read: (response: Response) => T | Promise<T>,
+  { method = 'GET', body }: { method?: 'GET' | 'POST'; body?: object } = {},
+): Promise<T> {
+  const headers = new Headers();
+  if (body) headers.set('Content-Type', 'application/json');
+  if (method !== 'GET') {
+    const token = client.getQueryData<StaffMeResponse | null>(meKey)?.csrfToken;
+    if (token) headers.set('X-CSRF-Token', token);
+  }
+
+  const response = await fetch(path, {
+    method,
+    headers,
+    credentials: 'same-origin',
+    body: body && JSON.stringify(body),
+  });
+
+  // A rejected Duo exchange is independent of any signed-in session.
+  if (response.status === 401 && path !== mePath && path !== mfaCallbackPath) {
+    // An older session check must not restore the invalidated session.
+    await client.cancelQueries({ queryKey: meKey });
+    client.setQueryData(meKey, null);
+  }
+  if (!response.ok) throw new ApiError(response.status);
+  return read(response);
+}
+
+export async function getSession(client: QueryClient) {
+  try {
+    return await request(client, mePath, json(staffMeResponseSchema));
+  } catch (error) {
+    // Let the query itself cache the signed-out value when it checks the session.
+    if (error instanceof ApiError && error.status === 401) return null;
+    throw error;
+  }
+}
+
+export async function setSession(client: QueryClient, session: StaffMeResponse) {
+  await client.cancelQueries({ queryKey: meKey });
+  client.setQueryData(meKey, session);
+}
+
+export function login(client: QueryClient, body: StaffLogin) {
+  return request(client, '/admin/auth/login', json(staffLoginResponseSchema), { method: 'POST', body });
+}
+
+export function exchangeMfa(client: QueryClient, body: StaffMfaCallback) {
+  return request(client, mfaCallbackPath, json(staffMeResponseSchema), { method: 'POST', body });
+}
+
+export function logout(client: QueryClient) {
+  return request(client, '/admin/auth/logout', (response) => {
+    if (response.status !== 204) throw new InvalidResponseError();
+  }, { method: 'POST' });
+}
