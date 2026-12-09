@@ -1,4 +1,5 @@
 import {
+  IDEMPOTENCY_KEY_HEADER,
   staffLoginResponseSchema,
   staffMeResponseSchema,
   type StaffLogin,
@@ -23,7 +24,7 @@ export class ApiError extends Error {
 
 export class InvalidResponseError extends Error {}
 
-function json<T>(schema: { parse(value: unknown): T }) {
+export function json<T>(schema: { parse(value: unknown): T }) {
   return async (response: Response): Promise<T> => {
     try {
       return schema.parse(await response.json());
@@ -33,18 +34,28 @@ function json<T>(schema: { parse(value: unknown): T }) {
   };
 }
 
-async function request<T>(
+export function noContent(response: Response) {
+  if (response.status !== 204) throw new InvalidResponseError();
+}
+
+export async function request<T>(
   client: QueryClient,
   path: string,
   read: (response: Response) => T | Promise<T>,
-  { method = 'GET', body }: { method?: 'GET' | 'POST'; body?: object } = {},
+  { method = 'GET', body, idempotencyKey }: {
+    method?: 'GET' | 'POST' | 'DELETE';
+    body?: object;
+    idempotencyKey?: string;
+  } = {},
 ): Promise<T> {
   const headers = new Headers();
   if (body) headers.set('Content-Type', 'application/json');
   if (method !== 'GET') {
     const token = client.getQueryData<StaffMeResponse | null>(meKey)?.csrfToken;
+    if (idempotencyKey && !token) throw new Error('Missing CSRF token for an idempotent write');
     if (token) headers.set('X-CSRF-Token', token);
   }
+  if (idempotencyKey) headers.set(IDEMPOTENCY_KEY_HEADER, idempotencyKey);
 
   const response = await fetch(path, {
     method,
@@ -95,7 +106,5 @@ export function exchangeMfa(client: QueryClient, body: StaffMfaCallback) {
 }
 
 export function logout(client: QueryClient) {
-  return request(client, '/admin/auth/logout', (response) => {
-    if (response.status !== 204) throw new InvalidResponseError();
-  }, { method: 'POST' });
+  return request(client, '/admin/auth/logout', noContent, { method: 'POST' });
 }

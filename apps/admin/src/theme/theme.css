@@ -113,6 +113,7 @@ a {
 }
 
 .shell-main {
+  min-width: 0;
   padding: 24px 32px;
 }
 
@@ -179,6 +180,7 @@ a {
 }
 
 .auth-form input,
+.staff-form textarea,
 .auth-button {
   min-width: 0;
   border: 1px solid var(--border);
@@ -187,7 +189,8 @@ a {
   font: inherit;
 }
 
-.auth-form input {
+.auth-form input,
+.staff-form textarea {
   color: var(--text);
   background: var(--surface);
 }
@@ -203,4 +206,58 @@ a {
   color: var(--text-muted);
   background: var(--surface);
   border-color: var(--border);
+}
+
+.staff-page {
+  overflow-wrap: anywhere;
+}
+
+.staff-status:empty {
+  margin: 0;
+}
+
+.staff-form {
+  max-width: 24rem;
+  margin-block: 1rem;
+}
+
+.staff-form textarea {
+  resize: vertical;
+}
+
+.staff-page dt {
+  font-weight: 600;
+}
+
+.staff-page dd {
+  margin: 0 0 0.5rem;
+}
+
+.staff-table {
+  overflow-x: auto;
+  margin-block: 1rem;
+}
+
+.staff-table table {
+  width: 100%;
+  min-width: 36rem;
+  border-collapse: collapse;
+  background: var(--surface);
+}
+
+.staff-table caption,
+.staff-table th,
+.staff-table td {
+  padding: 0.5rem 0.75rem;
+  text-align: start;
+}
+
+.staff-table caption {
+  font-weight: 700;
+}
+
+.staff-table th,
+.staff-table td {
+  border-bottom: 1px solid var(--border);
+  vertical-align: top;
 }
