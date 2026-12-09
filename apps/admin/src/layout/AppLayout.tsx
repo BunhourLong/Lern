@@ -2,7 +2,7 @@ import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useRef } from 'react';
 import { NavLink, Outlet, useLocation, useNavigate } from 'react-router';
 import { logout } from '../auth/api';
-import { useSession } from '../auth/session';
+import { hasPermission, useSession } from '../auth/session';
 import { strings } from '../strings/strings';
 import { navEntries } from './nav';
 
@@ -11,7 +11,7 @@ export function AppLayout() {
   const client = useQueryClient();
   const navigate = useNavigate();
   const { data } = useSession();
-  const links = navEntries.filter(({ permission }) => !permission || data?.staff.permissions.includes(permission));
+  const links = navEntries.filter(({ permission }) => !permission || hasPermission(data?.staff.permissions, permission));
   const signOut = useMutation({
     mutationFn: () => logout(client),
     networkMode: 'always',

@@ -3,6 +3,7 @@ import { LoginPage } from './auth/LoginPage';
 import { MfaCallbackPage } from './auth/MfaCallbackPage';
 import { RequirePermission, RequireSession } from './auth/session';
 import { HomePage } from './home/HomePage';
+import { InvitesPage } from './invites/InvitesPage';
 import { AppLayout } from './layout/AppLayout';
 import { NotFoundPage } from './layout/NotFoundPage';
 import { StaffDetailPage } from './staff/StaffDetailPage';
@@ -23,6 +24,10 @@ export const routes: RouteObject[] = [
             { path: '/staff', element: <StaffListPage /> },
             { path: '/staff/:id', element: <StaffDetailPage /> },
           ],
+        },
+        {
+          element: <RequirePermission permission={['staff.invite', 'staff.view']} />,
+          children: [{ path: '/invites', element: <InvitesPage /> }],
         },
         { path: '*', element: <NotFoundPage /> },
       ],

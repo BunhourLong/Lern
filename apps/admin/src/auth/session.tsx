@@ -38,7 +38,15 @@ export function RequireSession() {
   return session.data ? <Outlet /> : <Navigate to="/login" replace />;
 }
 
-export function RequirePermission({ permission }: { permission: AdminPermission }) {
+export type PermissionRequirement = AdminPermission | readonly AdminPermission[];
+
+export function hasPermission(granted: readonly AdminPermission[] | undefined, required: PermissionRequirement) {
+  return typeof required === 'string'
+    ? granted?.includes(required) ?? false
+    : required.some((permission) => granted?.includes(permission));
+}
+
+export function RequirePermission({ permission }: { permission: PermissionRequirement }) {
   const { data } = useSession();
-  return data?.staff.permissions.includes(permission) ? <Outlet /> : <ForbiddenPage />;
+  return hasPermission(data?.staff.permissions, permission) ? <Outlet /> : <ForbiddenPage />;
 }

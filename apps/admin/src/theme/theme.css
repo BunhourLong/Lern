@@ -180,6 +180,7 @@ a {
 }
 
 .auth-form input:not([type='checkbox']),
+.auth-form select,
 .staff-form textarea,
 .auth-button {
   min-width: 0;
@@ -190,6 +191,7 @@ a {
 }
 
 .auth-form input:not([type='checkbox']),
+.auth-form select,
 .staff-form textarea {
   color: var(--text);
   background: var(--surface);
@@ -271,4 +273,9 @@ a {
 .staff-table td {
   border-bottom: 1px solid var(--border);
   vertical-align: top;
+}
+
+.invite-revoke-form {
+  min-inline-size: 9rem;
+  gap: 0.5rem;
 }
