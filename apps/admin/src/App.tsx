@@ -3,6 +3,7 @@ import { LoginPage } from './auth/LoginPage';
 import { MfaCallbackPage } from './auth/MfaCallbackPage';
 import { RequirePermission, RequireSession } from './auth/session';
 import { HomePage } from './home/HomePage';
+import { AcceptInvitePage } from './invites/AcceptInvitePage';
 import { InvitesPage } from './invites/InvitesPage';
 import { AppLayout } from './layout/AppLayout';
 import { NotFoundPage } from './layout/NotFoundPage';
@@ -12,6 +13,7 @@ import { StaffListPage } from './staff/StaffListPage';
 export const routes: RouteObject[] = [
   { path: '/login', element: <LoginPage /> },
   { path: '/mfa/callback', element: <MfaCallbackPage /> },
+  { path: '/invite', element: <AcceptInvitePage /> },
   {
     element: <RequireSession />,
     children: [{

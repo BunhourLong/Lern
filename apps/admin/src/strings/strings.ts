@@ -121,6 +121,29 @@ export const strings = {
       generic: 'Something went wrong. Try again.',
     },
   },
+  acceptInvite: {
+    title: 'Set password',
+    password: 'New password',
+    passwordHint: '12 to 128 characters.',
+    confirmPassword: 'Confirm password',
+    success: { title: 'Your account is ready' },
+    invalid: {
+      title: 'Invite link unavailable',
+      message: 'This invite link is invalid or has expired. Ask the person who invited you for a new one.',
+    },
+    conflict: {
+      title: 'Staff account already exists',
+      message: 'A staff account with this email already exists.',
+      signIn: 'Sign in instead.',
+    },
+    errors: {
+      password: 'Use 12–128 characters and avoid NUL characters.',
+      mismatch: 'Passwords do not match.',
+      rejected: 'The password was not accepted.',
+      rateLimited: 'Too many attempts. Try again later.',
+      generic: 'Something went wrong. Try again.',
+    },
+  },
   home: { title: 'Home' },
   forbidden: {
     title: 'Access denied',

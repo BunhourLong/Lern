@@ -1,12 +1,14 @@
 import {
+  acceptStaffInviteSchema,
   adminInviteListPageSchema,
   staffInviteCreatedSchema,
   staffInviteItemSchema,
+  type AcceptStaffInvite,
   type CreateStaffInvite,
   type OptionalStaffReason,
 } from '@lern/contracts';
 import type { QueryClient } from '@tanstack/react-query';
-import { ApiError, json, request } from '../auth/api';
+import { ApiError, json, noContent, request } from '../auth/api';
 import { strings } from '../strings/strings';
 
 const invitesPath = '/admin/invites';
@@ -20,6 +22,10 @@ export function listInvites(client: QueryClient, cursor: string | null) {
 export function createInvite(client: QueryClient, body: CreateStaffInvite) {
   // A stored idempotent replay would retain the raw token.
   return request(client, invitesPath, json(staffInviteCreatedSchema), { method: 'POST', body });
+}
+
+export function acceptInvite(client: QueryClient, body: AcceptStaffInvite) {
+  return request(client, `${invitesPath}/accept`, noContent, { method: 'POST', body: acceptStaffInviteSchema.parse(body) });
 }
 
 export function revokeInvite(client: QueryClient, id: string, body: OptionalStaffReason, idempotencyKey: string) {
