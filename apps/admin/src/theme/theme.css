@@ -179,7 +179,7 @@ a {
   margin: 0;
 }
 
-.auth-form input,
+.auth-form input:not([type='checkbox']),
 .staff-form textarea,
 .auth-button {
   min-width: 0;
@@ -189,7 +189,7 @@ a {
   font: inherit;
 }
 
-.auth-form input,
+.auth-form input:not([type='checkbox']),
 .staff-form textarea {
   color: var(--text);
   background: var(--surface);
@@ -223,6 +223,17 @@ a {
 
 .staff-form textarea {
   resize: vertical;
+}
+
+.staff-form fieldset {
+  min-inline-size: 0;
+  border: 1px solid var(--border);
+}
+
+.staff-form .staff-role-option {
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: start;
+  gap: 0.5rem;
 }
 
 .staff-page dt {

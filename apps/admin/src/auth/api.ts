@@ -43,7 +43,7 @@ export async function request<T>(
   path: string,
   read: (response: Response) => T | Promise<T>,
   { method = 'GET', body, idempotencyKey }: {
-    method?: 'GET' | 'POST' | 'DELETE';
+    method?: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
     body?: object;
     idempotencyKey?: string;
   } = {},

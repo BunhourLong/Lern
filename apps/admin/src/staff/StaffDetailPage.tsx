@@ -1,14 +1,15 @@
-import { disableStaffSchema, staffAccountItemSchema } from '@lern/contracts';
+import { disableStaffSchema, replaceStaffRolesSchema, staffAccountItemSchema, updateStaffLinkedUserSchema } from '@lern/contracts';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useRef, useState, type SubmitEvent } from 'react';
 import { Link, useParams } from 'react-router';
 import { useSession } from '../auth/session';
 import { NotFoundPage } from '../layout/NotFoundPage';
 import { strings } from '../strings/strings';
-import { getStaff, staffDetailKey, staffError, staffListKey, writeStaff, type StaffAction } from './api';
+import { getStaff, listStaffRoles, staffDetailKey, staffError, staffListKey, writeStaff, type StaffAction } from './api';
 
 const copy = strings.staff;
 const roleList = new Intl.ListFormat();
+type InvalidField = 'disableReason' | 'roles' | 'rolesReason' | 'linkedUserId' | 'linkedUserReason';
 
 function Timestamp({ value }: { value: string }) {
   return <time dateTime={value}>{new Date(value).toLocaleString()}</time>;
@@ -25,13 +26,22 @@ export function StaffDetailPage() {
 function StaffDetail({ id }: { id: string }) {
   const client = useQueryClient();
   const { data: me } = useSession();
-  const [invalidReason, setInvalidReason] = useState(false);
+  const [invalidField, setInvalidField] = useState<InvalidField | null>(null);
   const inFlight = useRef(false);
   const queryKey = staffDetailKey(id);
   const detail = useQuery({ queryKey, queryFn: () => getStaff(client, id), retry: false });
   const account = detail.data;
   const canManage = account && !detail.isError && me?.staff.id.toLowerCase() !== account.id.toLowerCase()
     && me?.staff.permissions.includes('staff.manage');
+  const roles = useQuery({
+    queryKey: ['staff', 'roles'],
+    queryFn: () => listStaffRoles(client),
+    enabled: !!canManage,
+    retry: false,
+  });
+  const assignedRoleIds = account?.roles.map((role) => role.id.toLowerCase()) ?? [];
+  const catalogRoleIds = new Set(roles.data?.items.map((role) => role.id.toLowerCase()));
+  const missingAssignedRoles = roles.isSuccess && assignedRoleIds.some((id) => !catalogRoleIds.has(id));
 
   const write = useMutation({
     mutationFn: ({ action, key }: { action: StaffAction; key: string }) => writeStaff(client, id, action, key),
@@ -56,13 +66,19 @@ function StaffDetail({ id }: { id: string }) {
       }
     },
   });
+  const rolesDisabled = write.isPending || !roles.isSuccess || missingAssignedRoles;
 
   function act(action: StaffAction) {
     if (!canManage || inFlight.current || write.isPending) return;
     const key = crypto.randomUUID();
     inFlight.current = true;
-    setInvalidReason(false);
+    setInvalidField(null);
     write.mutate({ action, key });
+  }
+
+  function rejectInput(field: InvalidField) {
+    write.reset();
+    setInvalidField(field);
   }
 
   function disable(event: SubmitEvent<HTMLFormElement>) {
@@ -73,13 +89,44 @@ function StaffDetail({ id }: { id: string }) {
     if (parsed.success) {
       act({ type: 'disable', body: parsed.data });
     } else {
-      write.reset();
-      setInvalidReason(true);
+      rejectInput('disableReason');
     }
   }
 
+  function replaceRoles(event: SubmitEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!canManage || inFlight.current || rolesDisabled) return;
+    const form = new FormData(event.currentTarget);
+    const parsed = replaceStaffRolesSchema.safeParse({ roleIds: form.getAll('roleIds'), reason: form.get('reason') });
+    if (parsed.success) {
+      act({ type: 'roles', body: parsed.data });
+    } else {
+      rejectInput(parsed.error.issues[0]?.path[0] === 'reason' ? 'rolesReason' : 'roles');
+    }
+  }
+
+  function updateLinkedUser(event: SubmitEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!canManage || inFlight.current || write.isPending) return;
+    const form = new FormData(event.currentTarget);
+    const linkedUserId = form.get('linkedUserId');
+    const reason = form.get('reason');
+    const parsed = updateStaffLinkedUserSchema.safeParse({
+      linkedUserId: typeof linkedUserId === 'string' ? linkedUserId.trim() || null : undefined,
+      reason: typeof reason === 'string' ? reason.trim() || undefined : reason ?? undefined,
+    });
+    if (parsed.success) {
+      act({ type: 'linkedUser', body: parsed.data });
+    } else {
+      rejectInput(parsed.error.issues[0]?.path[0] === 'reason' ? 'linkedUserReason' : 'linkedUserId');
+    }
+  }
+
+  const invalidReason = invalidField === 'disableReason';
   const title = account?.displayName || account?.email || copy.detail;
-  const error = detail.error ?? write.error;
+  const error = detail.error
+    ? staffError(detail.error)
+    : write.error && staffError(write.error, write.variables?.action.type);
   const success = write.data && (
     write.data.type === 'revokeAll' ? copy.revoked(write.data.revokedCount)
       : copy.success[write.data.type]
@@ -91,7 +138,7 @@ function StaffDetail({ id }: { id: string }) {
       <Link to="/staff">{copy.list}</Link>
       <h1>{title}</h1>
       <p className="staff-status" role="status">{detail.isPending ? copy.loading : success}</p>
-      {error && <p role="alert">{staffError(error)}</p>}
+      {error && <p role="alert">{error}</p>}
       {account && (
         <>
           <p>{account.email}</p>
@@ -109,6 +156,78 @@ function StaffDetail({ id }: { id: string }) {
             <dt>{copy.roles}</dt>
             <dd>{roleList.format(account.roles.map((role) => role.name)) || copy.none}</dd>
           </dl>
+          {canManage && (
+            <>
+              <form
+                className="auth-form staff-form"
+                key={account.roles.map((role) => role.id).join(',')}
+                noValidate
+                onSubmit={replaceRoles}
+              >
+                <fieldset disabled={rolesDisabled} aria-describedby={invalidField === 'roles' ? 'staff-roles-error' : undefined}>
+                  <legend>{copy.assignRoles}</legend>
+                  {roles.isPending && <p>{copy.loadingRoles}</p>}
+                  {roles.isError && <p role="alert">{staffError(roles.error)}</p>}
+                  {missingAssignedRoles && <p role="alert">{copy.missingAssignedRoles}</p>}
+                  {roles.data?.items.map((role) => (
+                    <label key={role.id} className="staff-role-option">
+                      <input
+                        type="checkbox"
+                        name="roleIds"
+                        value={role.id}
+                        defaultChecked={assignedRoleIds.includes(role.id.toLowerCase())}
+                      />
+                      {role.name}
+                    </label>
+                  ))}
+                  {invalidField === 'roles' && <p id="staff-roles-error" role="alert">{copy.invalidRoles}</p>}
+                </fieldset>
+                <label>
+                  {copy.rolesReason}
+                  <textarea
+                    name="reason"
+                    rows={3}
+                    required
+                    maxLength={1000}
+                    disabled={rolesDisabled}
+                    aria-invalid={invalidField === 'rolesReason'}
+                    aria-describedby={invalidField === 'rolesReason' ? 'staff-roles-reason-error' : undefined}
+                  />
+                </label>
+                {invalidField === 'rolesReason' && <p id="staff-roles-reason-error" role="alert">{copy.invalidReason}</p>}
+                <button className="auth-button" type="submit" disabled={rolesDisabled}>
+                  {copy.saveRoles}
+                </button>
+              </form>
+              <form className="auth-form staff-form" key={account.linkedUserId ?? 'unlinked'} noValidate onSubmit={updateLinkedUser}>
+                <label>
+                  {copy.linkedUser}
+                  <input
+                    name="linkedUserId"
+                    type="text"
+                    defaultValue={account.linkedUserId ?? ''}
+                    disabled={write.isPending}
+                    aria-invalid={invalidField === 'linkedUserId'}
+                    aria-describedby={invalidField === 'linkedUserId' ? 'staff-linked-user-error' : undefined}
+                  />
+                </label>
+                {invalidField === 'linkedUserId' && <p id="staff-linked-user-error" role="alert">{copy.invalidLinkedUser}</p>}
+                <label>
+                  {copy.linkedUserReason}
+                  <textarea
+                    name="reason"
+                    rows={3}
+                    maxLength={1000}
+                    disabled={write.isPending}
+                    aria-invalid={invalidField === 'linkedUserReason'}
+                    aria-describedby={invalidField === 'linkedUserReason' ? 'staff-linked-user-reason-error' : undefined}
+                  />
+                </label>
+                {invalidField === 'linkedUserReason' && <p id="staff-linked-user-reason-error" role="alert">{copy.invalidReason}</p>}
+                <button className="auth-button" type="submit" disabled={write.isPending}>{copy.saveLinkedUser}</button>
+              </form>
+            </>
+          )}
           {canManage && (account.status === 'active' ? (
             <form className="auth-form staff-form" noValidate onSubmit={disable}>
               <label>

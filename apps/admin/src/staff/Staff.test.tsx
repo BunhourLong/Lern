@@ -1,4 +1,4 @@
-import { IDEMPOTENCY_KEY_HEADER, type AdminPermission, type StaffAccountDetail } from '@lern/contracts';
+import { IDEMPOTENCY_KEY_HEADER, type AdminPermission, type StaffAccountDetail, type StaffRoleListResponse } from '@lern/contracts';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { StrictMode } from 'react';
@@ -33,11 +33,23 @@ const detailPath = `/staff/${account.id}`;
 const detailApi = '/admin' + detailPath;
 const canManage: AdminPermission[] = ['staff.view', 'staff.manage'];
 const fetchMock = vi.fn<typeof fetch>();
+const rolesFetch = vi.fn<typeof fetch>();
 const emptySearchKey = [...staffListKey, ''] as const;
+const reviewer = { id: '123e4567-e89b-42d3-a456-426614174007', name: 'Reviewer', slug: 'reviewer', isSystem: false };
+const supervisor = { id: '123e4567-e89b-42d3-a456-426614174008', name: 'Supervisor', slug: 'supervisor', isSystem: false };
+const roles = {
+  items: [reviewer, ...account.roles, supervisor].map((role) => ({
+    ...role, description: '', permissions: [], assignableByRoleIds: [],
+    assignedStaffCount: 0, createdAt: date, updatedAt: date,
+  })),
+} satisfies StaffRoleListResponse;
 
 beforeEach(() => {
   fetchMock.mockReset().mockRejectedValue(new Error('Unexpected API request'));
-  vi.stubGlobal('fetch', fetchMock);
+  rolesFetch.mockReset().mockImplementation(() => Promise.resolve(Response.json(roles)));
+  vi.stubGlobal('fetch', ((url, init) => url === '/admin/roles' && init?.method === 'GET'
+    ? rolesFetch(url, init)
+    : fetchMock(url, init)) satisfies typeof fetch);
 });
 
 afterEach(() => {
@@ -46,8 +58,7 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-function renderAt(path: string, permissions: AdminPermission[]) {
-  const client = new QueryClient();
+function renderAt(path: string, permissions: AdminPermission[], client = new QueryClient()) {
   client.setQueryData(meKey, {
     staff: { id: actorId, permissions, displayName: 'Staff', email: 'staff@lern.example', isSuperAdmin: false },
     csrfToken: csrf,
@@ -63,7 +74,7 @@ function renderAt(path: string, permissions: AdminPermission[]) {
   return client;
 }
 
-function expectRequest(index: number, path: string, method: 'GET' | 'POST' | 'DELETE', body?: object) {
+function expectRequest(index: number, path: string, method: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE', body?: object) {
   const [url, init] = fetchMock.mock.calls[index - 1] ?? [];
   const headers = new Headers(init?.headers);
   expect(url).toBe(path);
@@ -172,7 +183,12 @@ test.each([
   expect(sessions.getAllByText(new Date(date).toLocaleString())).toHaveLength(3);
   expect(screen.queryByRole('textbox', { name: 'Reason' })).toBeNull();
   expect(screen.queryByRole('button', { name: /disable|enable|kill session|revoke all/i })).toBeNull();
+  expect(screen.queryByRole('group', { name: 'Assign roles' })).toBeNull();
+  expect(screen.queryByRole('button', { name: 'Save roles' })).toBeNull();
+  expect(screen.queryByRole('textbox', { name: 'Linked user ID' })).toBeNull();
+  expect(screen.queryByRole('button', { name: 'Save linked user' })).toBeNull();
   expectRequest(1, `/admin/staff/${id}`, 'GET');
+  expect(rolesFetch).not.toHaveBeenCalled();
 });
 
 test('shows a not-found alert for an unknown staff account', async () => {
@@ -436,4 +452,219 @@ test.each(['success', 'error'])('ignores a write that settles with %s after a st
   expect(client.getQueryData(queryKey)).toBeUndefined();
   expect(client.getQueryState(emptySearchKey)?.isInvalidated).toBe(false);
   expect(fetchMock).toHaveBeenCalledTimes(2);
+});
+
+test('prechecks assigned roles and requires a reason before saving in catalog order', async () => {
+  const current = { ...account, roles: [...account.roles, supervisor] };
+  // The response deliberately differs from the requested roles to verify it drives the display.
+  const updated = { ...account, roles: [reviewer] };
+  fetchMock.mockResolvedValueOnce(Response.json(current)).mockResolvedValueOnce(Response.json(updated));
+  renderAt(detailPath, canManage);
+
+  const dispatcher = await screen.findByRole<HTMLInputElement>('checkbox', { name: 'Dispatcher' });
+  const edit = within(screen.getByRole('group', { name: 'Assign roles' }));
+  const review = edit.getByRole<HTMLInputElement>('checkbox', { name: 'Reviewer' });
+  expect(dispatcher.checked).toBe(true);
+  expect(review.checked).toBe(false);
+  expect(edit.getByRole<HTMLInputElement>('checkbox', { name: 'Supervisor' }).checked).toBe(true);
+  expect(rolesFetch).toHaveBeenCalledExactlyOnceWith('/admin/roles', expect.objectContaining({ method: 'GET' }));
+  fireEvent.click(dispatcher);
+  fireEvent.click(review);
+
+  const reason = screen.getByRole('textbox', { name: 'Reason for changing roles' });
+  fireEvent.change(reason, { target: { value: '  ' } });
+  const save = screen.getByRole('button', { name: 'Save roles' });
+  fireEvent.click(save);
+  expect(screen.getByRole('alert').textContent).toBe('Enter a reason of up to 1,000 characters.');
+  expect(fetchMock).toHaveBeenCalledTimes(1);
+
+  fireEvent.change(reason, { target: { value: '  Team change  ' } });
+  fireEvent.click(save);
+
+  expect(await screen.findByText('Roles saved.')).toBe(screen.getByRole('status'));
+  expect(screen.getByText('Reviewer', { selector: 'dd' })).toBeDefined();
+  expect(screen.getByRole<HTMLInputElement>('checkbox', { name: 'Supervisor' }).checked).toBe(false);
+  expectRequest(2, `${detailApi}/roles`, 'PUT', { roleIds: [reviewer.id, supervisor.id], reason: 'Team change' });
+});
+
+test.each(['pending', 'failed'])('blocks a role save with an unavailable role catalog (%s)', async (status) => {
+  if (status === 'pending') rolesFetch.mockReturnValueOnce(deferredResponse().promise);
+  else rolesFetch.mockResolvedValueOnce(new Response(null, { status: 500 }));
+  fetchMock.mockResolvedValueOnce(Response.json(account))
+    .mockResolvedValueOnce(Response.json({ ...account, roles: [] }));
+  renderAt(detailPath, canManage);
+
+  await screen.findByText(status === 'pending' ? 'Loading roles…' : 'Something went wrong. Try again.');
+  expect(rolesFetch).toHaveBeenCalledTimes(1);
+  const reason = screen.getByRole<HTMLTextAreaElement>('textbox', { name: 'Reason for changing roles' });
+  fireEvent.change(reason, { target: { value: 'Team change' } });
+  await act(() => {
+    fireEvent.submit(reason.form!);
+    return Promise.resolve();
+  });
+
+  const writes = fetchMock.mock.calls.filter(([, init]) => init?.method === 'PUT');
+  expect(writes).toHaveLength(0);
+  expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Save roles' }).disabled).toBe(true);
+});
+
+test('blocks saving an incomplete cached role catalog until the missing assignment is loaded', async () => {
+  const refetch = deferredResponse();
+  rolesFetch.mockReturnValueOnce(refetch.promise);
+  const current = { ...account, roles: [...account.roles, supervisor] };
+  fetchMock.mockResolvedValueOnce(Response.json(current)).mockResolvedValueOnce(Response.json(current));
+  const client = new QueryClient();
+  client.setQueryData(['staff', 'roles'], { items: roles.items.filter((role) => role.id !== supervisor.id) });
+  renderAt(detailPath, canManage, client);
+
+  await screen.findByRole('checkbox', { name: 'Dispatcher' });
+  expect(rolesFetch).toHaveBeenCalledTimes(1);
+  expect(screen.queryByRole('checkbox', { name: 'Supervisor' })).toBeNull();
+  const reason = screen.getByRole<HTMLTextAreaElement>('textbox', { name: 'Reason for changing roles' });
+  const save = screen.getByRole<HTMLButtonElement>('button', { name: 'Save roles' });
+  fireEvent.change(reason, { target: { value: 'Team change' } });
+  await act(() => {
+    fireEvent.submit(reason.form!);
+    return Promise.resolve();
+  });
+
+  expect(fetchMock.mock.calls.filter(([, init]) => init?.method === 'PUT')).toHaveLength(0);
+  expect(save.disabled).toBe(true);
+  expect(screen.getByRole('group', { name: 'Assign roles' })).toHaveProperty('disabled', true);
+  expect(screen.getByRole('alert').textContent).toBe('An assigned role is missing from the list. Refresh the page if this continues.');
+
+  refetch.resolve(Response.json(roles));
+  expect((await screen.findByRole<HTMLInputElement>('checkbox', { name: 'Supervisor' })).checked).toBe(true);
+  expect(save.disabled).toBe(false);
+  expect(screen.queryByRole('alert')).toBeNull();
+  fireEvent.click(save);
+
+  await screen.findByText('Roles saved.');
+  expectRequest(2, `${detailApi}/roles`, 'PUT', { roleIds: [...account.roles.map((role) => role.id), supervisor.id], reason: 'Team change' });
+});
+
+test('prechecks assigned roles when the catalog IDs use different casing', async () => {
+  rolesFetch.mockResolvedValueOnce(Response.json({
+    items: roles.items.map((role) => ({ ...role, id: role.id.toUpperCase() })),
+  }));
+  fetchMock.mockResolvedValueOnce(Response.json(account));
+  renderAt(detailPath, canManage);
+
+  expect((await screen.findByRole<HTMLInputElement>('checkbox', { name: 'Dispatcher' })).checked).toBe(true);
+  expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Save roles' }).disabled).toBe(false);
+});
+
+test('shows a validation alert and sends no PUT when more than 100 roles are selected', async () => {
+  const items = Array.from({ length: 101 }, (_, index) => ({
+    ...roles.items[0],
+    id: `123e4567-e89b-42d3-a456-${index.toString(16).padStart(12, '0')}`,
+    name: `Role ${index + 1}`,
+    slug: `role_${index + 1}`,
+  }));
+  rolesFetch.mockResolvedValueOnce(Response.json({ items }));
+  fetchMock.mockResolvedValueOnce(Response.json({ ...account, roles: items }));
+  renderAt(detailPath, canManage);
+
+  const selected = await screen.findAllByRole('checkbox', { checked: true });
+  expect(selected).toHaveLength(101);
+  fireEvent.change(screen.getByRole('textbox', { name: 'Reason for changing roles' }), { target: { value: 'Team change' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Save roles' }));
+
+  expect(screen.getByRole('alert').textContent).toBe('Check your selection and choose up to 100 roles.');
+  expect(fetchMock).toHaveBeenCalledTimes(1);
+});
+
+test('clears every role and uses a different idempotency key when saving the linked user', async () => {
+  const cleared = { ...account, roles: [] };
+  const linkedUserId = '123e4567-e89b-42d3-a456-42661417400a';
+  const updated = { ...cleared, linkedUserId };
+  fetchMock.mockResolvedValueOnce(Response.json(account))
+    .mockResolvedValueOnce(Response.json(cleared))
+    .mockResolvedValueOnce(Response.json(updated));
+  renderAt(detailPath, canManage);
+
+  fireEvent.click(await screen.findByRole('checkbox', { name: 'Dispatcher' }));
+  fireEvent.change(screen.getByRole('textbox', { name: 'Reason for changing roles' }), { target: { value: 'Clear roles' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Save roles' }));
+  expect(await screen.findByText('Roles saved.')).toBe(screen.getByRole('status'));
+  const rolesKey = expectRequest(2, `${detailApi}/roles`, 'PUT', { roleIds: [], reason: 'Clear roles' });
+
+  const input = screen.getByRole<HTMLInputElement>('textbox', { name: 'Linked user ID' });
+  expect(input.value).toBe(account.linkedUserId);
+  fireEvent.change(input, { target: { value: `  ${linkedUserId.toUpperCase()}  ` } });
+  fireEvent.change(screen.getByRole('textbox', { name: 'Reason for changing linked user (optional)' }), { target: { value: '  ' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Save linked user' }));
+
+  expect(await screen.findByText('Linked user saved.')).toBe(screen.getByRole('status'));
+  expect(screen.getByText(linkedUserId, { selector: 'dd' })).toBeDefined();
+  expect(screen.getByRole<HTMLInputElement>('textbox', { name: 'Linked user ID' }).value).toBe(linkedUserId);
+  const linkedUserKey = expectRequest(3, `${detailApi}/linked-user`, 'PATCH', { linkedUserId });
+  expect(linkedUserKey).not.toBe(rolesKey);
+});
+
+test.each([
+  [403, 'You do not have permission to perform this action, including on your own account.'],
+  [400, 'A selected role or linked user could not be found. Check your changes and try again.'],
+  [409, 'The account or session changed, or this action would disable the last active super admin.'],
+])('shows the HTTP %i alert for a role save and refreshes staff', async (status, message) => {
+  fetchMock.mockResolvedValueOnce(Response.json(account))
+    .mockResolvedValueOnce(new Response(null, { status }))
+    .mockResolvedValueOnce(Response.json(account));
+  renderAt(detailPath, canManage);
+
+  fireEvent.click(await screen.findByRole('checkbox', { name: 'Reviewer' }));
+  fireEvent.change(screen.getByRole('textbox', { name: 'Reason for changing roles' }), { target: { value: 'Team change' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Save roles' }));
+
+  expect((await screen.findByRole('alert')).textContent).toBe(message);
+  expectRequest(3, detailApi, 'GET');
+});
+
+test('rejects an invalid linked user ID and unlinks when the ID is empty', async () => {
+  fetchMock.mockResolvedValueOnce(Response.json(account)).mockResolvedValueOnce(Response.json({ ...account, linkedUserId: null }));
+  renderAt(detailPath, canManage);
+
+  const input = await screen.findByRole<HTMLInputElement>('textbox', { name: 'Linked user ID' });
+  const save = screen.getByRole('button', { name: 'Save linked user' });
+  fireEvent.change(input, { target: { value: 'not-a-uuid' } });
+  fireEvent.click(save);
+  expect(screen.getByRole('alert').textContent).toBe('Enter a valid user UUID or leave the field blank to unlink.');
+  expect(fetchMock).toHaveBeenCalledTimes(1);
+
+  fireEvent.change(input, { target: { value: '' } });
+  fireEvent.click(save);
+
+  expect(await screen.findByText('Linked user saved.')).toBe(screen.getByRole('status'));
+  expect(screen.getByText('Linked user ID', { selector: 'dt' }).nextElementSibling?.textContent).toBe('None');
+  expect(screen.queryByRole('alert')).toBeNull();
+  expectRequest(2, `${detailApi}/linked-user`, 'PATCH', { linkedUserId: null });
+});
+
+test('rejects a linked-user reason containing a NUL byte without sending a PATCH', async () => {
+  fetchMock.mockResolvedValueOnce(Response.json(account));
+  renderAt(detailPath, canManage);
+
+  const reason = await screen.findByRole('textbox', { name: 'Reason for changing linked user (optional)' });
+  fireEvent.change(reason, { target: { value: 'a\u0000b' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Save linked user' }));
+
+  expect(screen.getByRole('alert').textContent).toBe('Enter a reason of up to 1,000 characters.');
+  expect(reason.getAttribute('aria-invalid')).toBe('true');
+  expect(fetchMock).toHaveBeenCalledTimes(1);
+});
+
+test('shows the HTTP 409 alert for a linked-user save and refreshes staff', async () => {
+  const linkedUserId = '123e4567-e89b-42d3-a456-42661417400a';
+  fetchMock.mockResolvedValueOnce(Response.json(account))
+    .mockResolvedValueOnce(new Response(null, { status: 409 }))
+    .mockResolvedValueOnce(Response.json(account));
+  renderAt(detailPath, canManage);
+
+  fireEvent.change(await screen.findByRole('textbox', { name: 'Linked user ID' }), { target: { value: linkedUserId } });
+  fireEvent.change(screen.getByRole('textbox', { name: 'Reason for changing linked user (optional)' }), { target: { value: '  Team change  ' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Save linked user' }));
+
+  expect((await screen.findByRole('alert')).textContent).toBe('That app user is already linked to a staff member.');
+  expectRequest(2, `${detailApi}/linked-user`, 'PATCH', { linkedUserId, reason: 'Team change' });
+  expectRequest(3, detailApi, 'GET');
 });
