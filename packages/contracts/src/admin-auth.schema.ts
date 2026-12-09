@@ -11,6 +11,13 @@ export const staffEmailSchema = z
   .refine(noNul, 'Must not contain a NUL byte')
   .pipe(z.email());
 
+// A password a staff member sets (CLI bootstrap, invite acceptance). Login keeps min(1): older passwords still verify.
+export const staffPasswordSchema = z
+  .string()
+  .min(12, 'Password must be at least 12 characters')
+  .max(128, 'Password must be at most 128 characters')
+  .refine(noNul, 'Password must not contain a NUL byte');
+
 export const staffLoginSchema = z.object({
   email: staffEmailSchema,
   password: z.string().min(1).max(128).refine(noNul, 'Must not contain a NUL byte'),

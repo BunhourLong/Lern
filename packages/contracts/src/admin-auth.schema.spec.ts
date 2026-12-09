@@ -1,4 +1,4 @@
-import { staffEmailSchema, staffLoginResponseSchema, staffLoginSchema, staffMfaCallbackSchema } from './admin-auth.schema';
+import { staffEmailSchema, staffLoginResponseSchema, staffLoginSchema, staffMfaCallbackSchema, staffPasswordSchema } from './admin-auth.schema';
 import { roleSchema } from './user.schema';
 
 it('trims and lowercases a staff email', () => {
@@ -18,6 +18,14 @@ it('takes a password of 1–128 characters without a NUL byte', () => {
   expect(login('')).toBe(false);
   expect(login('x'.repeat(129))).toBe(false);
   expect(login('pass\u0000word')).toBe(false);
+});
+
+it('sets a new password of 12–128 characters without a NUL byte', () => {
+  expect(staffPasswordSchema.safeParse('x'.repeat(12)).success).toBe(true);
+  expect(staffPasswordSchema.safeParse('x'.repeat(128)).success).toBe(true);
+  expect(staffPasswordSchema.safeParse('x'.repeat(11)).error?.issues[0].message).toBe('Password must be at least 12 characters');
+  expect(staffPasswordSchema.safeParse('x'.repeat(129)).error?.issues[0].message).toBe('Password must be at most 128 characters');
+  expect(staffPasswordSchema.safeParse('long enough\u0000pass').error?.issues[0].message).toBe('Password must not contain a NUL byte');
 });
 
 it('answers a login with either a session or an MFA redirect, never both shapes mixed', () => {

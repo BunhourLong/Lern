@@ -97,7 +97,7 @@ export class StaffAuthController {
 }
 
 // Login CSRF: a cross-site <form> can post form or text bodies but not JSON without a CORS preflight
-function requireJson(res: Response, contentType: string | undefined): void {
+export function requireJson(res: Response, contentType: string | undefined): void {
   res.setHeader('Cache-Control', 'no-store');
   if ((contentType ?? '').split(';')[0].trim().toLowerCase() !== 'application/json') {
     throw new UnsupportedMediaTypeException('Content-Type must be application/json');

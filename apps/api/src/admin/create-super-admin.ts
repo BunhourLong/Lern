@@ -1,4 +1,4 @@
-import { staffEmailSchema, SUPER_ADMIN_ROLE_SLUG } from '@lern/contracts';
+import { staffEmailSchema, staffPasswordSchema, SUPER_ADMIN_ROLE_SLUG } from '@lern/contracts';
 import type { DataSource } from 'typeorm';
 import { z } from 'zod';
 import { pgErrorCode, PG_UNIQUE_VIOLATION } from '../shared/database/pg-error';
@@ -7,11 +7,7 @@ import { hashPassword } from './domain/password';
 const superAdminSchema = z.object({
   email: staffEmailSchema,
   displayName: z.string().trim().min(1, 'Display name must not be blank'),
-  password: z
-    .string()
-    .min(12, 'Password must be at least 12 characters')
-    .max(128, 'Password must be at most 128 characters')
-    .refine((s) => !s.includes('\0'), 'Password must not contain a NUL byte'),
+  password: staffPasswordSchema,
 });
 
 // Bootstraps the first staff account (and later ones) from the CLI. Errors name the field, never the password or hash.

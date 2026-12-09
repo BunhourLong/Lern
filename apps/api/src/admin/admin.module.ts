@@ -5,6 +5,9 @@ import type { Config } from '../shared/config/env';
 import { AdminAuditController } from './admin-audit.controller';
 import { AdminAuditRepository } from './admin-audit.repository';
 import { AdminAuditService } from './admin-audit.service';
+import { AdminInvitesController } from './admin-invites.controller';
+import { AdminInvitesRepository } from './admin-invites.repository';
+import { AdminInvitesService } from './admin-invites.service';
 import { AdminRolesController } from './admin-roles.controller';
 import { AdminRolesRepository } from './admin-roles.repository';
 import { AdminRolesService } from './admin-roles.service';
@@ -40,10 +43,12 @@ export class AdminModule {
     if (!config.ADMIN_ENABLED) throw new Error('AdminModule needs ADMIN_ENABLED=true');
     return {
       module: AdminModule,
-      controllers: [StaffAuthController, AdminRolesController, AdminAuditController, AdminStaffController],
+      controllers: [StaffAuthController, AdminRolesController, AdminAuditController, AdminStaffController, AdminInvitesController],
       providers: [
         AdminAuditRepository,
         AdminAuditService,
+        AdminInvitesRepository,
+        AdminInvitesService,
         AdminRolesRepository,
         AdminRolesService,
         AdminStaffRepository,

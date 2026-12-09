@@ -66,10 +66,11 @@ const sessionCount = (id: string) =>
 const pendingMfaKeys = () => app.get(Redis).keys('mfa:pending:*');
 
 // Every request here comes from loopback, so the per-IP window would fill across tests: each test starts with clean
-// admin windows and no pending MFA logins. Only this suite uses rl:admin:* and mfa:pending:*.
+// admin windows and no pending MFA logins. Only this suite uses rl:admin:login:*, rl:admin:mfa:* and mfa:pending:*
+// (admin-invites.int-spec owns rl:admin:invite-accept:*, which a wider wipe would reset mid-test).
 async function clearAdminRedis(): Promise<void> {
   const redis = app.get(Redis);
-  const keys = [...(await redis.keys('rl:admin:*')), ...(await pendingMfaKeys())];
+  const keys = [...(await redis.keys('rl:admin:login:*')), ...(await redis.keys('rl:admin:mfa:*')), ...(await pendingMfaKeys())];
   if (keys.length) await redis.del(...keys);
 }
 
