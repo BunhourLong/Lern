@@ -11,6 +11,10 @@ export const meKey = ['me'] as const;
 const mePath = '/admin/auth/me';
 const mfaCallbackPath = '/admin/auth/mfa/callback';
 
+function dropSessionQueries(client: QueryClient) {
+  client.removeQueries({ predicate: ({ queryKey }) => queryKey[0] !== meKey[0] });
+}
+
 export class ApiError extends Error {
   constructor(readonly status: number) {
     super(`Admin API returned HTTP ${status}`);
@@ -53,6 +57,7 @@ async function request<T>(
   if (response.status === 401 && path !== mePath && path !== mfaCallbackPath) {
     // An older session check must not restore the invalidated session.
     await client.cancelQueries({ queryKey: meKey });
+    dropSessionQueries(client);
     client.setQueryData(meKey, null);
   }
   if (!response.ok) throw new ApiError(response.status);
@@ -61,16 +66,23 @@ async function request<T>(
 
 export async function getSession(client: QueryClient) {
   try {
-    return await request(client, mePath, json(staffMeResponseSchema));
+    const session = await request(client, mePath, json(staffMeResponseSchema));
+    const cached = client.getQueryData<StaffMeResponse | null>(meKey);
+    if (cached && cached.staff.id !== session.staff.id) dropSessionQueries(client);
+    return session;
   } catch (error) {
     // Let the query itself cache the signed-out value when it checks the session.
-    if (error instanceof ApiError && error.status === 401) return null;
+    if (error instanceof ApiError && error.status === 401) {
+      dropSessionQueries(client);
+      return null;
+    }
     throw error;
   }
 }
 
 export async function setSession(client: QueryClient, session: StaffMeResponse) {
   await client.cancelQueries({ queryKey: meKey });
+  dropSessionQueries(client);
   client.setQueryData(meKey, session);
 }
 

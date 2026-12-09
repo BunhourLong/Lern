@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { adminPermissionSchema } from './admin-rbac.schema';
 
 const noNul = (s: string) => !s.includes('\0');
 
@@ -29,6 +30,7 @@ export const staffSummarySchema = z.object({
   email: z.string(),
   displayName: z.string(),
   isSuperAdmin: z.boolean(),
+  permissions: z.array(adminPermissionSchema),
 });
 export type StaffSummary = z.infer<typeof staffSummarySchema>;
 

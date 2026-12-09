@@ -1,5 +1,5 @@
-import { onlineManager, QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { focusManager, onlineManager, QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { StrictMode } from 'react';
 import { createMemoryRouter, RouterProvider } from 'react-router';
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
@@ -10,7 +10,7 @@ import { strings } from './strings/strings';
 const email = 'staff@lern.example';
 const password = 'staff password';
 const me = {
-  staff: { id: '123e4567-e89b-42d3-a456-426614174000', email, displayName: 'Staff', isSuperAdmin: false },
+  staff: { id: '123e4567-e89b-42d3-a456-426614174000', email, displayName: 'Staff', isSuperAdmin: false, permissions: [] },
   csrfToken: 'staff-csrf-token',
 };
 const state = 'a'.repeat(40);
@@ -24,6 +24,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  focusManager.setFocused(undefined);
   onlineManager.setOnline(true);
   vi.unstubAllGlobals();
 });
@@ -116,7 +117,11 @@ test.each(['javascript:alert(1)', 'http://duo.example/authorize'])(
 
 test('posts the Duo callback once under StrictMode and replaces it with home', async () => {
   fetchMock.mockResolvedValueOnce(Response.json(me));
-  const router = renderAt(`/mfa/callback?state=${state}&duo_code=duo%2Bcode`);
+  const client = new QueryClient();
+  client.setQueryData(['probe'], 'previous session data');
+  client.setQueryData(meKey, null);
+  const meQuery = client.getQueryCache().find({ queryKey: meKey });
+  const router = renderAt(`/mfa/callback?state=${state}&duo_code=duo%2Bcode`, client);
 
   await screen.findByRole('heading', { name: strings.home.title });
   expectRequest(1, '/admin/auth/mfa/callback', 'POST', { state, code: 'duo+code' });
@@ -124,6 +129,9 @@ test('posts the Duo callback once under StrictMode and replaces it with home', a
   expect(router.state.location.pathname).toBe('/');
   expect(router.state.location.search).toBe('');
   expect(router.state.historyAction).toBe('REPLACE');
+  expect(client.getQueryData(['probe'])).toBeUndefined();
+  expect(client.getQueryData(meKey)).toEqual(me);
+  expect(client.getQueryCache().find({ queryKey: meKey })).toBe(meQuery);
 });
 
 test('shows a failed Duo exchange once under StrictMode and stays on the callback', async () => {
@@ -162,7 +170,10 @@ test.each(['', '?duo_code=code', `?state=${state}`])('shows a callback error wit
 test.each(['/', '/no-such-page'])('guards %s while checking the session and redirects on 401', async (path) => {
   let answer: (response: Response) => void = () => {};
   fetchMock.mockReturnValueOnce(new Promise((resolve) => { answer = resolve; }));
-  const router = renderAt(path);
+  const client = new QueryClient();
+  client.setQueryData(['probe'], 'previous session data');
+  const router = renderAt(path, client);
+  const meQuery = client.getQueryCache().find({ queryKey: meKey });
 
   expect(screen.getByRole('status').textContent).toBe('Checking your session…');
   expect(screen.queryByRole('banner')).toBeNull();
@@ -172,6 +183,32 @@ test.each(['/', '/no-such-page'])('guards %s while checking the session and redi
   expect(router.state.location.pathname).toBe('/login');
   expectRequest(1, '/admin/auth/me', 'GET');
   expect(fetchMock).toHaveBeenCalledTimes(1);
+  expect(client.getQueryData(['probe'])).toBeUndefined();
+  expect(client.getQueryData(meKey)).toBeNull();
+  expect(client.getQueryCache().find({ queryKey: meKey })).toBe(meQuery);
+});
+
+test.each([
+  { title: 'retains data for the same staff', id: me.staff.id, cached: 'previous session data' },
+  { title: 'drops data after a staff switch', id: '123e4567-e89b-42d3-a456-426614174001', cached: undefined },
+])('$title when focus refreshes the session', async ({ id, cached }) => {
+  const client = new QueryClient();
+  client.setQueryData(meKey, me);
+  client.setQueryData(['probe'], 'previous session data');
+  const meQuery = client.getQueryCache().find({ queryKey: meKey });
+  const refreshed = { staff: { ...me.staff, id }, csrfToken: 'refreshed-csrf-token' };
+  fetchMock.mockResolvedValueOnce(Response.json(refreshed));
+  renderAt('/', client);
+
+  act(() => {
+    focusManager.setFocused(false);
+    focusManager.setFocused(true);
+  });
+
+  await waitFor(() => expect(client.getQueryData(meKey)).toEqual(refreshed));
+  expectRequest(1, '/admin/auth/me', 'GET');
+  expect(client.getQueryData(['probe'])).toBe(cached);
+  expect(client.getQueryCache().find({ queryKey: meKey })).toBe(meQuery);
 });
 
 test('shows a session check error after one HTTP 403 without retrying', async () => {
@@ -245,9 +282,12 @@ test('shows a sign-out failure and re-enables the button when offline', async ()
   expectRequest(2, '/admin/auth/logout', 'POST', undefined, me.csrfToken);
 });
 
-test('clears the session on a mid-session 401', async () => {
+test('clears the session and its cached data on a mid-session 401', async () => {
   fetchMock.mockResolvedValueOnce(Response.json(me)).mockResolvedValueOnce(unauthenticated());
-  const router = renderAt('/');
+  const client = new QueryClient();
+  client.setQueryData(['probe'], 'previous session data');
+  const router = renderAt('/', client);
+  const meQuery = client.getQueryCache().find({ queryKey: meKey });
 
   fireEvent.click(await screen.findByRole('button', { name: 'Sign out' }));
 
@@ -255,6 +295,9 @@ test('clears the session on a mid-session 401', async () => {
   expect(router.state.location.pathname).toBe('/login');
   expectRequest(2, '/admin/auth/logout', 'POST', undefined, me.csrfToken);
   expect(fetchMock).toHaveBeenCalledTimes(2);
+  expect(client.getQueryData(['probe'])).toBeUndefined();
+  expect(client.getQueryData(meKey)).toBeNull();
+  expect(client.getQueryCache().find({ queryKey: meKey })).toBe(meQuery);
 });
 
 test('shows a sign-in error when the response fails the contract', async () => {

@@ -2,12 +2,16 @@ import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useRef } from 'react';
 import { NavLink, Outlet, useLocation, useNavigate } from 'react-router';
 import { logout } from '../auth/api';
+import { useSession } from '../auth/session';
 import { strings } from '../strings/strings';
+import { navEntries } from './nav';
 
 export function AppLayout() {
   const { pathname } = useLocation();
   const client = useQueryClient();
   const navigate = useNavigate();
+  const { data } = useSession();
+  const links = navEntries.filter(({ permission }) => !permission || data?.staff.permissions.includes(permission));
   const signOut = useMutation({
     mutationFn: () => logout(client),
     networkMode: 'always',
@@ -40,11 +44,13 @@ export function AppLayout() {
       </header>
       <nav className="shell-nav" aria-label={strings.nav.label}>
         <ul>
-          <li>
-            <NavLink to="/" end>
-              {strings.nav.home}
-            </NavLink>
-          </li>
+          {links.map(({ to, label }) => (
+            <li key={to}>
+              <NavLink to={to} end={to === '/'}>
+                {label}
+              </NavLink>
+            </li>
+          ))}
         </ul>
       </nav>
       <main id="main" ref={main} className="shell-main" tabIndex={-1}>

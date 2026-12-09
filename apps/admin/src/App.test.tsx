@@ -1,25 +1,39 @@
+import type { AdminPermission } from '@lern/contracts';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
-import { createMemoryRouter, RouterProvider } from 'react-router';
-import { afterEach, expect, test } from 'vitest';
+import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
+import { createMemoryRouter, RouterProvider, type RouteObject } from 'react-router';
+import { afterEach, expect, test, vi } from 'vitest';
 import { routes } from './App';
 import { meKey } from './auth/api';
+import { RequirePermission, RequireSession } from './auth/session';
+import { HomePage } from './home/HomePage';
+import { AppLayout } from './layout/AppLayout';
 import { strings } from './strings/strings';
 
 afterEach(cleanup);
 
-function renderAt(path: string) {
+const probe = vi.hoisted(() => ({ to: '/permission-probe', label: 'Permission probe', permission: 'users.view' as const }));
+const { permission } = probe;
+
+vi.mock('./layout/nav', async (importOriginal) => {
+  const { navEntries } = await importOriginal<typeof import('./layout/nav')>();
+  return { navEntries: [...navEntries, probe] };
+});
+
+function renderAt(path: string, permissions: AdminPermission[] = [], routeTable = routes) {
   const client = new QueryClient();
   client.setQueryData(meKey, {
-    staff: { id: '123e4567-e89b-42d3-a456-426614174000', email: 'staff@lern.example', displayName: 'Staff', isSuperAdmin: false },
+    staff: { id: '123e4567-e89b-42d3-a456-426614174000', email: 'staff@lern.example', displayName: 'Staff', isSuperAdmin: false, permissions },
     csrfToken: 'staff-csrf-token',
   });
 
-  return render(
+  const router = createMemoryRouter(routeTable, { initialEntries: [path] });
+  render(
     <QueryClientProvider client={client}>
-      <RouterProvider router={createMemoryRouter(routes, { initialEntries: [path] })} />
+      <RouterProvider router={router} />
     </QueryClientProvider>,
   );
+  return router;
 }
 
 test('the shell has banner, navigation and main landmarks around the home page', () => {
@@ -71,4 +85,66 @@ test('a first load leaves focus alone; moving to another page focuses main', () 
   const main = screen.getByRole('main');
   expect(main.querySelector('h1')?.textContent).toBe(strings.home.title);
   expect(document.activeElement).toBe(main);
+});
+
+test('navigation shows only held permissions and marks the active link', () => {
+  renderAt('/');
+  const links = () => within(screen.getByRole('navigation', { name: strings.nav.label }));
+  expect(links().queryByRole('link', { name: probe.label })).toBeNull();
+  expect(links().getByRole('link', { name: strings.nav.home }).getAttribute('aria-current')).toBe('page');
+  cleanup();
+
+  renderAt(probe.to, [permission]);
+  expect(links().queryByRole('link', { name: probe.label })?.getAttribute('aria-current')).toBe('page');
+  expect(links().getByRole('link', { name: strings.nav.home }).hasAttribute('aria-current')).toBe(false);
+});
+
+test.each([
+  { title: 'denies the test route without permission', allowed: false, path: probe.to },
+  { title: 'allows the test route with permission', allowed: true, path: probe.to },
+  { title: 'keeps the parent nav link active on a test sub-route', allowed: true, path: `${probe.to}/123` },
+])('$title', ({ allowed, path }) => {
+  const loadRouteData = vi.fn();
+  function ProbePage() {
+    loadRouteData();
+    return <h1>{probe.label}</h1>;
+  }
+
+  const routeTable: RouteObject[] = [{
+    element: <RequireSession />,
+    children: [{
+      element: <AppLayout />,
+      children: [
+        { index: true, element: <HomePage /> },
+        {
+          element: <RequirePermission permission={permission} />,
+          children: [
+            { path: probe.to, element: <ProbePage /> },
+            { path: `${probe.to}/:id`, element: <ProbePage /> },
+          ],
+        },
+      ],
+    }],
+  }];
+  const router = renderAt(path, allowed ? [permission] : [], routeTable);
+
+  const main = screen.getByRole('main');
+  const heading = within(main).getByRole('heading');
+  expect(router.state.location.pathname).toBe(path);
+  expect(heading.textContent).toBe(allowed ? probe.label : strings.forbidden.title);
+  expect(loadRouteData).toHaveBeenCalledTimes(allowed ? 1 : 0);
+  if (allowed) {
+    const nav = screen.getByRole('navigation', { name: strings.nav.label });
+    expect(within(nav).getByRole('link', { name: probe.label }).getAttribute('aria-current')).toBe('page');
+    expect(within(nav).getByRole('link', { name: strings.nav.home }).hasAttribute('aria-current')).toBe(false);
+  } else {
+    expect(document.title).toBe(strings.app.title(strings.forbidden.title));
+    expect(screen.getByRole('navigation', { name: strings.nav.label })).toBeDefined();
+    expect(document.activeElement).toBe(document.body);
+
+    fireEvent.click(within(main).getByRole('link', { name: strings.forbidden.home }));
+
+    expect(within(main).getByRole('heading').textContent).toBe(strings.home.title);
+    expect(document.activeElement).toBe(main);
+  }
 });

@@ -1,4 +1,4 @@
-import { staffEmailSchema, staffLoginResponseSchema, staffLoginSchema, staffMfaCallbackSchema, staffPasswordSchema } from './admin-auth.schema';
+import { staffEmailSchema, staffLoginResponseSchema, staffLoginSchema, staffMeResponseSchema, staffMfaCallbackSchema, staffPasswordSchema } from './admin-auth.schema';
 import { roleSchema } from './user.schema';
 
 it('trims and lowercases a staff email', () => {
@@ -29,10 +29,26 @@ it('sets a new password of 12–128 characters without a NUL byte', () => {
 });
 
 it('answers a login with either a session or an MFA redirect, never both shapes mixed', () => {
-  const staff = { id: '6f1c2a5e-8d1b-4c1e-9a43-2b1f7c9d0e11', email: 'ops@lern.example', displayName: 'Ops', isSuperAdmin: true };
+  const staff = { id: '6f1c2a5e-8d1b-4c1e-9a43-2b1f7c9d0e11', email: 'ops@lern.example', displayName: 'Ops', isSuperAdmin: true, permissions: ['users.view'] };
   expect(staffLoginResponseSchema.safeParse({ status: 'authenticated', staff, csrfToken: 'c' }).success).toBe(true);
   expect(staffLoginResponseSchema.safeParse({ status: 'mfa_required', redirectUrl: 'https://duo.example/auth' }).success).toBe(true);
   expect(staffLoginResponseSchema.safeParse({ status: 'authenticated', redirectUrl: 'https://duo.example/auth' }).success).toBe(false);
+});
+
+it('preserves the permissions on authenticated login and session responses', () => {
+  const staff = {
+    id: '6f1c2a5e-8d1b-4c1e-9a43-2b1f7c9d0e11', email: 'ops@lern.example', displayName: 'Ops', isSuperAdmin: false,
+    permissions: ['users.view'],
+  };
+  const session = { staff, csrfToken: 'c' };
+  const login = { status: 'authenticated', ...session };
+  expect(staffLoginResponseSchema.parse(login)).toEqual(login);
+  expect(staffMeResponseSchema.parse(session)).toEqual(session);
+});
+
+it.each([[undefined], [['unknown.permission']]])('rejects missing or invalid session permissions (%j)', (permissions) => {
+  const staff = { id: '6f1c2a5e-8d1b-4c1e-9a43-2b1f7c9d0e11', email: 'ops@lern.example', displayName: 'Ops', isSuperAdmin: false, permissions };
+  expect(staffMeResponseSchema.safeParse({ staff, csrfToken: 'c' }).success).toBe(false);
 });
 
 it('has no admin role for app users: staff are a separate identity', () => {

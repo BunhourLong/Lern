@@ -1,5 +1,7 @@
+import type { AdminPermission } from '@lern/contracts';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Navigate, Outlet } from 'react-router';
+import { ForbiddenPage } from '../layout/ForbiddenPage';
 import { strings } from '../strings/strings';
 import { ApiError, getSession, InvalidResponseError, meKey } from './api';
 
@@ -34,4 +36,9 @@ export function RequireSession() {
   const session = useSession();
   if (session.data === undefined) return <SessionFeedback session={session} />;
   return session.data ? <Outlet /> : <Navigate to="/login" replace />;
+}
+
+export function RequirePermission({ permission }: { permission: AdminPermission }) {
+  const { data } = useSession();
+  return data?.staff.permissions.includes(permission) ? <Outlet /> : <ForbiddenPage />;
 }

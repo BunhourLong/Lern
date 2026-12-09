@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { Client, DuoException } from '@duosecurity/duo_universal';
+import { ADMIN_PERMISSIONS } from '@lern/contracts';
 import { Controller, Get, HttpStatus, type INestApplication } from '@nestjs/common';
 import { Redis } from 'ioredis';
 import request from 'supertest';
@@ -129,7 +130,7 @@ describe('POST /admin/auth/login', () => {
     expect(res.status).toBe(HttpStatus.OK);
     expect(res.headers['cache-control']).toBe('no-store');
     expect(cookieOf(res)).toMatch(/^lern_staff=[\w-]{43}; Path=\/; HttpOnly; SameSite=Lax; Max-Age=28800; Secure$/);
-    const summary = { id, email: address, displayName: 'Ops Person', isSuperAdmin: true };
+    const summary = { id, email: address, displayName: 'Ops Person', isSuperAdmin: true, permissions: expect.arrayContaining([...ADMIN_PERMISSIONS]) as unknown };
     expect(res.body).toEqual({ status: 'authenticated', staff: summary, csrfToken: expect.stringMatching(/^[\w-]{43}$/) as string });
 
     // The database holds only the token's hash
@@ -145,6 +146,42 @@ describe('POST /admin/auth/login', () => {
     expect(ok.status).toBe(HttpStatus.OK);
     expect(ok.headers['cache-control']).toBe('no-store');
     expect(ok.body).toEqual({ staff: summary, csrfToken: (res.body as { csrfToken: string }).csrfToken });
+  });
+
+  it('returns the exact union of role permissions and reads revocation on the next /me', async () => {
+    const { id, email: address } = await staff();
+    const first = `probe_a_${randomUUID().replaceAll('-', '')}`;
+    const second = `probe_b_${randomUUID().replaceAll('-', '')}`;
+    await db().transaction(async (tx) => {
+      await tx.query('DELETE FROM staff_role_assignments WHERE staff_user_id = $1', [id]);
+      await tx.query('UPDATE staff_users SET is_super_admin = false WHERE id = $1', [id]);
+      await tx.query("INSERT INTO staff_roles (slug, name) VALUES ($1, 'First probe'), ($2, 'Second probe')", [first, second]);
+      await tx.query('INSERT INTO staff_role_assignments (staff_user_id, role_id) SELECT $1, id FROM staff_roles WHERE slug IN ($2, $3)', [id, first, second]);
+      await tx.query(
+        `INSERT INTO staff_role_permissions (role_id, permission)
+         SELECT id, 'users.view' FROM staff_roles WHERE slug IN ($1, $2)
+         UNION ALL
+         SELECT id, 'rides.view' FROM staff_roles WHERE slug = $1`,
+        [first, second],
+      );
+    });
+
+    const res = await login(address);
+    expect(res.status).toBe(HttpStatus.OK);
+    const cookie = cookieOf(res)!.split(';')[0];
+
+    const before = await me(cookie);
+    expect(before.status).toBe(HttpStatus.OK);
+    expect(before.body).toMatchObject({ staff: { id, isSuperAdmin: false, permissions: ['rides.view', 'users.view'] } });
+    expect(res.body).toMatchObject({ staff: { id, isSuperAdmin: false, permissions: ['rides.view', 'users.view'] } });
+
+    await sql(
+      `DELETE FROM staff_role_permissions p USING staff_roles r WHERE p.role_id = r.id AND r.slug = $1 AND p.permission = 'rides.view'`,
+      [first],
+    );
+    const after = await me(cookie);
+    expect(after.status).toBe(HttpStatus.OK);
+    expect(after.body).toMatchObject({ staff: { id, isSuperAdmin: false, permissions: ['users.view'] } });
   });
 
   it('keeps staff and app identities apart: no cookie, a forged or duplicated cookie, or a Bearer token is 401', async () => {
@@ -569,7 +606,7 @@ describe('Duo MFA (STAFF_MFA_PROVIDER=duo)', () => {
     const done = await callback({ state, code: 'duo-code' }, binding);
     expect(done.status).toBe(HttpStatus.OK);
     expect(done.headers['cache-control']).toBe('no-store');
-    const summary = { id, email: address, displayName: 'Ops Person', isSuperAdmin: true };
+    const summary = { id, email: address, displayName: 'Ops Person', isSuperAdmin: true, permissions: expect.arrayContaining([...ADMIN_PERMISSIONS]) as unknown };
     expect(done.body).toEqual({ staff: summary, csrfToken: expect.stringMatching(/^[\w-]{43}$/) as string });
     expect(cookiesOf(done)).toEqual([
       expect.stringMatching(/^lern_staff=[\w-]{43}; Path=\/; HttpOnly; SameSite=Lax; Max-Age=28800; Secure$/),

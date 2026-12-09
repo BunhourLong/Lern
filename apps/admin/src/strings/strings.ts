@@ -24,6 +24,11 @@ export const strings = {
   layout: { skipToContent: 'Skip to main content' },
   nav: { label: 'Main', home: 'Home' },
   home: { title: 'Home' },
+  forbidden: {
+    title: 'Access denied',
+    message: 'You do not have permission to view this page.',
+    home: 'Back to home',
+  },
   notFound: { title: 'Page not found', home: 'Back to home' },
 };
 
