@@ -1,0 +1,146 @@
+/* Kantumruy Pro (SIL OFL 1.1, see fonts/OFL.txt), served with the app: the admin host is VPN-only, no font CDN */
+@font-face {
+  font-family: 'Kantumruy Pro';
+  src: url('./fonts/KantumruyPro-Regular.ttf') format('truetype');
+  font-weight: 400;
+  font-display: swap;
+}
+@font-face {
+  font-family: 'Kantumruy Pro';
+  src: url('./fonts/KantumruyPro-SemiBold.ttf') format('truetype');
+  font-weight: 600;
+  font-display: swap;
+}
+@font-face {
+  font-family: 'Kantumruy Pro';
+  src: url('./fonts/KantumruyPro-Bold.ttf') format('truetype');
+  font-weight: 700;
+  font-display: swap;
+}
+
+/* Palette of apps/mobile/app/theme/index.ts; change both together.
+   shortcut: copied, not shared; move to a shared package when a third app needs it. */
+:root {
+  --background: #F7F7F5;
+  --surface: #FFFFFF;
+  --text: #191919;
+  --text-muted: #555555;
+  --primary: #1B7339;
+  --on-primary: #FFFFFF;
+  --border: #7C7C7C;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --background: #171717;
+    --surface: #222222;
+    --text: #F5F5F5;
+    --text-muted: #B3B3B3;
+    --primary: #89F597;
+    --on-primary: #171717;
+    --border: #737373;
+  }
+}
+
+:root {
+  color-scheme: light dark;
+  font-family: 'Kantumruy Pro', system-ui, sans-serif;
+  font-size: 16px;
+  line-height: 1.5;
+  color: var(--text);
+  background: var(--background);
+}
+
+body {
+  margin: 0;
+}
+
+a {
+  color: var(--primary);
+}
+
+:focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: 2px;
+}
+
+/* Desktop first: header across the top, navigation in a left column, content beside it */
+.shell {
+  display: grid;
+  grid-template-columns: 240px 1fr;
+  grid-template-rows: auto 1fr;
+  min-height: 100vh;
+}
+
+.shell-header {
+  grid-column: 1 / -1;
+  padding: 16px 24px;
+  background: var(--surface);
+  border-bottom: 1px solid var(--border);
+}
+
+.shell-brand {
+  font-weight: 700;
+  font-size: 1.25rem;
+}
+
+.shell-nav {
+  padding: 16px;
+  background: var(--surface);
+  border-right: 1px solid var(--border);
+}
+
+.shell-nav ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.shell-nav a {
+  display: block;
+  padding: 8px 12px;
+  border-radius: 8px;
+}
+
+.shell-nav a[aria-current='page'] {
+  color: var(--on-primary);
+  background: var(--primary);
+}
+
+.shell-main {
+  padding: 24px 32px;
+}
+
+/* Reflow (WCAG 1.4.10): at 320 CSS px, e.g. 1280 px zoomed to 400%, navigation stacks above the content */
+@media (max-width: 640px) {
+  .shell {
+    grid-template-columns: 1fr;
+    grid-template-rows: auto auto 1fr;
+  }
+
+  .shell-nav {
+    border-right: none;
+    border-bottom: 1px solid var(--border);
+  }
+
+  .shell-main {
+    padding: 16px;
+  }
+}
+
+.shell-main:focus {
+  outline: none;
+}
+
+.skip-link {
+  position: absolute;
+  left: 8px;
+  top: -100px;
+  padding: 8px 12px;
+  color: var(--on-primary);
+  background: var(--primary);
+}
+
+.skip-link:focus {
+  top: 8px;
+}

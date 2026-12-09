@@ -1,0 +1,51 @@
+name: Admin build
+
+# Lint, typecheck and tests for apps/admin run in ci.yml with every workspace; this adds the production
+# bundle, only when the admin app or what it builds from changes.
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'apps/admin/**'
+      - 'packages/**'
+      - 'pnpm-lock.yaml'
+      - 'pnpm-workspace.yaml'
+      - 'package.json'
+      - '.nvmrc'
+      - 'patches/**'
+      - '.github/workflows/admin-build.yml'
+  pull_request:
+    # Keep this check optional because path filters can skip it.
+    paths:
+      - 'apps/admin/**'
+      - 'packages/**'
+      - 'pnpm-lock.yaml'
+      - 'pnpm-workspace.yaml'
+      - 'package.json'
+      - '.nvmrc'
+      - 'patches/**'
+      - '.github/workflows/admin-build.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: admin-build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  admin-build:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1, version from packageManager
+        with:
+          cache: true
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: .nvmrc
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm --filter @lern/admin --fail-if-no-match build
