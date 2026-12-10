@@ -14,10 +14,15 @@ export class OutboxRepository {
   // right); nothing here calls FCM, which runs later in the push worker.
   claim(limit: number, send: (events: OutboxEvent[]) => void | Promise<void>): Promise<number> {
     return this.db.transaction(async (m) => {
-      const [events] = await m.query<[OutboxEvent[], number]>(
-        `DELETE FROM outbox_events
-         WHERE id IN (SELECT id FROM outbox_events ORDER BY id LIMIT $1 FOR UPDATE SKIP LOCKED)
-         RETURNING id, topic, recipients, payload`,
+      // RETURNING follows the plan (heap order), not the subquery's ORDER BY: sort outside so events go out in id order.
+      // A WITH … SELECT comes back from query() as plain rows, not [rows, rowCount].
+      const events = await m.query<OutboxEvent[]>(
+        `WITH claimed AS (
+           DELETE FROM outbox_events
+           WHERE id IN (SELECT id FROM outbox_events ORDER BY id LIMIT $1 FOR UPDATE SKIP LOCKED)
+           RETURNING id, topic, recipients, payload
+         )
+         SELECT * FROM claimed ORDER BY id`,
         [limit],
       );
       await send(events);
