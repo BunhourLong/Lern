@@ -2,7 +2,6 @@ import {
   adminStaffListPageSchema,
   revokeAllStaffSessionsResponseSchema,
   staffAccountDetailSchema,
-  staffRoleListResponseSchema,
   type DisableStaff,
   type ReplaceStaffRoles,
   type UpdateStaffLinkedUser,
@@ -25,10 +24,6 @@ export function listStaff(client: QueryClient, search: string, cursor: string | 
 
 export function getStaff(client: QueryClient, id: string) {
   return request(client, `${staffPath}/${encodeURIComponent(id)}`, json(staffAccountDetailSchema));
-}
-
-export function listStaffRoles(client: QueryClient) {
-  return request(client, '/admin/roles', json(staffRoleListResponseSchema));
 }
 
 export type StaffAction =

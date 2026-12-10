@@ -6,6 +6,7 @@ import { createMemoryRouter, RouterProvider } from 'react-router';
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 import { routes } from '../App';
 import { meKey, setSession } from '../auth/api';
+import { rolesListKey } from '../roles/api';
 
 const path = '/admin/invites';
 const actorId = '123e4567-e89b-42d3-a456-426614174000';
@@ -379,7 +380,7 @@ test('keeps create available after a background refresh of cached roles fails', 
   const create = await fillCreate();
   rolesFetch.mockResolvedValueOnce(new Response(null, { status: 500 }));
 
-  await act(() => client.refetchQueries({ queryKey: ['staff', 'roles'] }));
+  await act(() => client.refetchQueries({ queryKey: rolesListKey }));
 
   expect((await screen.findByRole('alert')).textContent).toBe('Could not load roles.');
   expect(screen.getByRole<HTMLSelectElement>('combobox', { name: 'Role' }).disabled).toBe(false);

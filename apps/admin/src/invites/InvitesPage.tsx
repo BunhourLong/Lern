@@ -2,7 +2,7 @@ import { createStaffInviteSchema, optionalStaffReasonSchema, type StaffInviteIte
 import { useInfiniteQuery, useQuery, useQueryClient, type QueryFilters } from '@tanstack/react-query';
 import { useRef, useState, type SubmitEvent } from 'react';
 import { useSession } from '../auth/session';
-import { listStaffRoles } from '../staff/api';
+import { isSystemRole, listStaffRoles, rolesListKey } from '../roles/api';
 import { strings } from '../strings/strings';
 import { createInvite, inviteError, invitesKey, listInvites, revokeInvite } from './api';
 
@@ -31,13 +31,13 @@ function Invites({ canInvite }: { canInvite: boolean }) {
     retry: false,
   });
   const roles = useQuery({
-    queryKey: ['staff', 'roles'],
+    queryKey: rolesListKey,
     queryFn: () => listStaffRoles(client),
     retry: false,
   });
   const roleNames = new Map(roles.data?.items.map((role) => [role.id, role.name]));
   const items = invites.data?.pages.flatMap((page) => page.items);
-  const inviteRoles = roles.data?.items.filter((role) => !role.isSystem && role.slug !== 'super_admin');
+  const inviteRoles = roles.data?.items.filter((role) => !isSystemRole(role));
   const createDisabled = !inviteRoles?.length || isWriting || token !== null;
 
   async function write(action: 'create' | 'revoke', perform: () => Promise<void>) {

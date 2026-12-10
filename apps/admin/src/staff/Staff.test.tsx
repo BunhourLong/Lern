@@ -6,6 +6,7 @@ import { createMemoryRouter, RouterProvider } from 'react-router';
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 import { routes } from '../App';
 import { meKey, setSession } from '../auth/api';
+import { rolesListKey } from '../roles/api';
 import { strings } from '../strings/strings';
 import { staffDetailKey, staffListKey } from './api';
 
@@ -514,7 +515,7 @@ test('blocks saving an incomplete cached role catalog until the missing assignme
   const current = { ...account, roles: [...account.roles, supervisor] };
   fetchMock.mockResolvedValueOnce(Response.json(current)).mockResolvedValueOnce(Response.json(current));
   const client = new QueryClient();
-  client.setQueryData(['staff', 'roles'], { items: roles.items.filter((role) => role.id !== supervisor.id) });
+  client.setQueryData(rolesListKey, { items: roles.items.filter((role) => role.id !== supervisor.id) });
   renderAt(detailPath, canManage, client);
 
   await screen.findByRole('checkbox', { name: 'Dispatcher' });

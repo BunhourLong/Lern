@@ -7,6 +7,9 @@ import { AcceptInvitePage } from './invites/AcceptInvitePage';
 import { InvitesPage } from './invites/InvitesPage';
 import { AppLayout } from './layout/AppLayout';
 import { NotFoundPage } from './layout/NotFoundPage';
+import { rolesReadPermissions } from './roles/api';
+import { RoleDetailPage } from './roles/RoleDetailPage';
+import { RolesListPage } from './roles/RolesListPage';
 import { StaffDetailPage } from './staff/StaffDetailPage';
 import { StaffListPage } from './staff/StaffListPage';
 
@@ -30,6 +33,13 @@ export const routes: RouteObject[] = [
         {
           element: <RequirePermission permission={['staff.invite', 'staff.view']} />,
           children: [{ path: '/invites', element: <InvitesPage /> }],
+        },
+        {
+          element: <RequirePermission permission={rolesReadPermissions} />,
+          children: [
+            { path: '/roles', element: <RolesListPage /> },
+            { path: '/roles/:id', element: <RoleDetailPage /> },
+          ],
         },
         { path: '*', element: <NotFoundPage /> },
       ],

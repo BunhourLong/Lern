@@ -4,8 +4,9 @@ import { useRef, useState, type SubmitEvent } from 'react';
 import { Link, useParams } from 'react-router';
 import { useSession } from '../auth/session';
 import { NotFoundPage } from '../layout/NotFoundPage';
+import { listStaffRoles, rolesListKey } from '../roles/api';
 import { strings } from '../strings/strings';
-import { getStaff, listStaffRoles, staffDetailKey, staffError, staffListKey, writeStaff, type StaffAction } from './api';
+import { getStaff, staffDetailKey, staffError, staffListKey, writeStaff, type StaffAction } from './api';
 
 const copy = strings.staff;
 const roleList = new Intl.ListFormat();
@@ -34,7 +35,7 @@ function StaffDetail({ id }: { id: string }) {
   const canManage = account && !detail.isError && me?.staff.id.toLowerCase() !== account.id.toLowerCase()
     && me?.staff.permissions.includes('staff.manage');
   const roles = useQuery({
-    queryKey: ['staff', 'roles'],
+    queryKey: rolesListKey,
     queryFn: () => listStaffRoles(client),
     enabled: !!canManage,
     retry: false,

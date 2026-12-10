@@ -26,7 +26,7 @@ export function AppLayout() {
   useEffect(() => {
     if (shown.current === pathname) return;
     shown.current = pathname;
-    main.current?.focus();
+    (main.current?.querySelector<HTMLHeadingElement>('h1[tabindex="-1"]') ?? main.current)?.focus();
   }, [pathname]);
 
   return (
