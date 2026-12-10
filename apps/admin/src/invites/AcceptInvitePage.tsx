@@ -1,6 +1,6 @@
 import { acceptStaffInviteSchema, staffPasswordSchema } from '@lern/contracts';
 import { useQueryClient } from '@tanstack/react-query';
-import { useEffect, useRef, useState, type SubmitEvent } from 'react';
+import { useLayoutEffect, useRef, useState, type SubmitEvent } from 'react';
 import { Link, useLocation } from 'react-router';
 import { ApiError } from '../auth/api';
 import { strings } from '../strings/strings';
@@ -26,7 +26,7 @@ function InviteAcceptance({ hash }: { hash: string }) {
   const passwordInvalid = error === 'password' || error === 'rejected';
   const confirmationInvalid = error === 'mismatch';
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     resultHeading.current?.focus();
   }, [outcome]);
 
