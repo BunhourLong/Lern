@@ -1,11 +1,12 @@
-import type { Availability, DriverProfile, Earnings } from '@lern/contracts';
+import type { Availability, DriverProfile, DriverVerificationAttempt, Earnings } from '@lern/contracts';
 import { Body, Controller, Get, Post, Put, Query } from '@nestjs/common';
 import { ZodSerializerDto } from 'nestjs-zod';
-import { type AuthUser, CurrentUser } from '../auth/auth.decorators';
+import { type AuthUser, CurrentUser, Roles } from '../auth/auth.decorators';
 import { Idempotent } from '../shared/idempotency/idempotency.interceptor';
 import { ApplyDriverDto } from './dto/apply-driver.dto';
 import { AvailabilityDto, SetAvailabilityDto } from './dto/set-availability.dto';
 import { DriverProfileDto } from './dto/driver-profile.dto';
+import { DriverVerificationAttemptDto } from './dto/driver-verification.dto';
 import { EarningsDto, EarningsQueryDto } from './dto/earnings.dto';
 import { DriversService } from './drivers.service';
 
@@ -41,5 +42,22 @@ export class DriversController {
   @ZodSerializerDto(EarningsDto)
   earnings(@CurrentUser() user: AuthUser, @Query() query: EarningsQueryDto): Promise<Earnings> {
     return this.drivers.earnings(user.id, query);
+  }
+
+  // Not @VerifiedDriver(): the drivers still waiting for review are the ones who verify. No body, like an offer accept:
+  // the driver comes from the token and the server picks the provider, so nothing a client sends is read.
+  @Post('verification')
+  @Roles('driver')
+  @Idempotent()
+  @ZodSerializerDto(DriverVerificationAttemptDto)
+  startVerification(@CurrentUser() user: AuthUser): Promise<DriverVerificationAttempt> {
+    return this.drivers.startVerification(user.id);
+  }
+
+  @Get('verification')
+  @Roles('driver')
+  @ZodSerializerDto(DriverVerificationAttemptDto)
+  verification(@CurrentUser() user: AuthUser): Promise<DriverVerificationAttempt> {
+    return this.drivers.latestVerification(user.id);
   }
 }

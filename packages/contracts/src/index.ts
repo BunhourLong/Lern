@@ -4,6 +4,7 @@ export * from './session.schema';
 export * from './user.schema';
 export * from './driver.schema';
 export * from './driver.transitions';
+export * from './driver-verification.schema';
 export * from './ride.schema';
 export * from './ride.transitions';
 export * from './money.schema';

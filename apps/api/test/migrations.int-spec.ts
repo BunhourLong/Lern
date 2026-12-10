@@ -25,7 +25,7 @@ it('runs every migration up, down and up again', async () => {
   const hasPostgis = async () =>
     (await ds.query<unknown[]>(`SELECT 1 FROM pg_extension WHERE extname = 'postgis'`)).length === 1;
   const tables = async () =>
-    (await ds.query<{ t: string }[]>(`SELECT to_regclass(t)::text AS t FROM unnest($1::text[]) t`, [['users', 'refresh_tokens', 'user_roles', 'drivers', 'quotes', 'rides', 'idempotency_keys', 'ride_events', 'trip_points', 'outbox_events', 'ride_offers', 'driver_availability_events', 'device_tokens', 'rate_cards', 'driver_ledger_entries', 'ratings', 'staff_users', 'staff_credentials', 'staff_sessions', 'staff_roles', 'staff_role_permissions', 'staff_role_assignable_by', 'staff_role_assignments', 'staff_invites', 'admin_audit_log']]))
+    (await ds.query<{ t: string }[]>(`SELECT to_regclass(t)::text AS t FROM unnest($1::text[]) t`, [['users', 'refresh_tokens', 'user_roles', 'drivers', 'quotes', 'rides', 'idempotency_keys', 'ride_events', 'trip_points', 'outbox_events', 'ride_offers', 'driver_availability_events', 'device_tokens', 'rate_cards', 'driver_ledger_entries', 'ratings', 'staff_users', 'staff_credentials', 'staff_sessions', 'staff_roles', 'staff_role_permissions', 'staff_role_assignable_by', 'staff_role_assignments', 'staff_invites', 'admin_audit_log', 'driver_verifications']]))
       .map((r) => r.t)
       .filter(Boolean);
 
@@ -34,7 +34,7 @@ it('runs every migration up, down and up again', async () => {
 
     await ds.runMigrations();
     expect(await hasPostgis()).toBe(true);
-    expect(await tables()).toEqual(['users', 'refresh_tokens', 'user_roles', 'drivers', 'quotes', 'rides', 'idempotency_keys', 'ride_events', 'trip_points', 'outbox_events', 'ride_offers', 'driver_availability_events', 'device_tokens', 'rate_cards', 'driver_ledger_entries', 'ratings', 'staff_users', 'staff_credentials', 'staff_sessions', 'staff_roles', 'staff_role_permissions', 'staff_role_assignable_by', 'staff_role_assignments', 'staff_invites', 'admin_audit_log']);
+    expect(await tables()).toEqual(['users', 'refresh_tokens', 'user_roles', 'drivers', 'quotes', 'rides', 'idempotency_keys', 'ride_events', 'trip_points', 'outbox_events', 'ride_offers', 'driver_availability_events', 'device_tokens', 'rate_cards', 'driver_ledger_entries', 'ratings', 'staff_users', 'staff_credentials', 'staff_sessions', 'staff_roles', 'staff_role_permissions', 'staff_role_assignable_by', 'staff_role_assignments', 'staff_invites', 'admin_audit_log', 'driver_verifications']);
 
     for (let i = 0; i < ds.migrations.length; i++) await ds.undoLastMigration();
     expect(await hasPostgis()).toBe(false);
@@ -211,6 +211,46 @@ it('runs every migration up, down and up again', async () => {
       await expect(ds.query(`TRUNCATE ${t}`)).rejects.toThrow(/cannot be truncated/);
     }
 
+    // Driver verification attempts (M7.1a): at most one open per driver, known providers and statuses, a manual attempt
+    // carries its prompt, and a decision time exactly when decided
+    const [{ id: kycUserId }] = await ds.query<{ id: string }[]>('INSERT INTO users (phone) VALUES ($1) RETURNING id', ['+85510000016']);
+    await ds.query(`INSERT INTO drivers (user_id, vehicle_type, plate) VALUES ($1, 'moto', '1A-0002')`, [kycUserId]);
+    const attempt = `INSERT INTO driver_verifications (driver_id, provider, status, liveness_prompt, decided_at, expires_at)
+                     VALUES ($1, $2, $3, $4, $5, now() + interval '30 minutes') RETURNING id`;
+    const prompt = { gesture: 'nod', digits: '0429' };
+    await ds.query(attempt, [kycUserId, 'manual', 'pending_capture', prompt, null]);
+    await expect(ds.query(attempt, [kycUserId, 'manual', 'submitted', prompt, null])).rejects.toThrow(/driver_verifications_one_open_idx/);
+    await expect(ds.query(attempt, [kycUserId, 'manual', 'pending_capture', prompt, null])).rejects.toThrow(/driver_verifications_one_open_idx/);
+    await ds.query(attempt, [kycUserId, 'manual', 'expired', prompt, null]); // closed ones don't count
+    await ds.query(attempt, [kycUserId, 'manual', 'rejected', prompt, new Date()]);
+    await ds.query(attempt, [kycUserId, 'dev', 'approved', null, new Date()]); // only manual needs a prompt
+    await expect(ds.query(attempt, [kycUserId, 'manual', 'gone', prompt, null])).rejects.toThrow(/driver_verifications_status_check/);
+    await expect(ds.query(attempt, [kycUserId, 'onfido', 'expired', prompt, null])).rejects.toThrow(/driver_verifications_provider_check/);
+    await expect(ds.query(attempt, [kycUserId, 'manual', 'expired', null, null])).rejects.toThrow(/driver_verifications_manual_prompt/);
+    await expect(ds.query(attempt, [kycUserId, 'manual', 'approved', prompt, null])).rejects.toThrow(/driver_verifications_decided_at/);
+    await expect(ds.query(attempt, [kycUserId, 'manual', 'expired', prompt, new Date()])).rejects.toThrow(/driver_verifications_decided_at/);
+    await expect(
+      ds.query(`UPDATE driver_verifications SET decided_by = $2 WHERE driver_id = $1`, [kycUserId, '00000000-0000-4000-8000-000000000000']),
+    ).rejects.toThrow(/driver_verifications_decided_by_fkey/);
+    await ds.query(`UPDATE driver_verifications SET provider_session_id = 's1' WHERE driver_id = $1 AND status = 'approved'`, [kycUserId]);
+    await expect(
+      ds.query(`UPDATE driver_verifications SET provider_session_id = 's1' WHERE driver_id = $1 AND status = 'rejected'`, [kycUserId]),
+    ).rejects.toThrow(/driver_verifications_provider_session_id_key/);
+    expect(
+      await ds.query<{ indexname: string }[]>(
+        `SELECT indexname FROM pg_indexes WHERE tablename = 'driver_verifications' ORDER BY indexname`,
+      ),
+    ).toEqual([
+      { indexname: 'driver_verifications_driver_created_idx' },
+      { indexname: 'driver_verifications_one_open_idx' },
+      { indexname: 'driver_verifications_pkey' },
+      { indexname: 'driver_verifications_provider_session_id_key' },
+    ]);
+    await ds.query('DELETE FROM users WHERE id = $1', [kycUserId]); // the driver row and its attempts go with it
+    expect(await ds.query('SELECT count(*)::int AS n FROM driver_verifications')).toEqual([{ n: 0 }]);
+    await ds.undoLastMigration();
+    expect(await ds.query(`SELECT to_regclass('driver_verifications')::text AS t`)).toEqual([{ t: null }]);
+
     // Backfill: undone, then redone over staff that predate it; only is_super_admin ones get super_admin. Left undone,
     // so the staff-auth checks below start from their own migration.
     await ds.undoLastMigration();
@@ -231,6 +271,7 @@ it('runs every migration up, down and up again', async () => {
       { staff_user_id: ownerId, slug: 'super_admin' },
       { staff_user_id: oldOwner, slug: 'super_admin' },
     ].sort((a, b) => (a.staff_user_id < b.staff_user_id ? -1 : 1)));
+    await ds.undoLastMigration(); // driver_verifications, redone by the runMigrations() above
     await ds.undoLastMigration();
 
     // Staff auth (M7.A1a): app users lose the admin role, staff get their own tables
@@ -292,7 +333,8 @@ it('runs every migration up, down and up again', async () => {
     await ds.runMigrations();
 
     // A ride completed before the ledger owes its commission, dated at its completed event; a cancelled one owes
-    // nothing. Undo six times: RBAC, staff auth, history indexes, ratings, the ledger's driver index, driver_ledger_entries (each new migration adds one undo here).
+    // nothing. Undo seven times: driver verifications, RBAC, staff auth, history indexes, ratings, the ledger's driver index, driver_ledger_entries (each new migration adds one undo here).
+    await ds.undoLastMigration();
     await ds.undoLastMigration();
     await ds.undoLastMigration();
     await ds.undoLastMigration();
@@ -334,8 +376,9 @@ it('runs every migration up, down and up again', async () => {
     await expect(ds.query(entry, [ledgerDriverId, cancelledId, 'payout', 100])).rejects.toThrow(/driver_ledger_entries_kind_check/);
 
     // A ride booked before commission snapshots gets 15% of trip + surge from its quote's lines, rounded up once,
-    // plus the whole fee: (10100 + 5000) × 15% = 2265 → 2300, + 500. Cards read 1500 bp. Undo seven times: RBAC, staff auth, history indexes,
+    // plus the whole fee: (10100 + 5000) × 15% = 2265 → 2300, + 500. Cards read 1500 bp. Undo eight times: driver verifications, RBAC, staff auth, history indexes,
     // ratings, the ledger's driver index, driver_ledger_entries, rides_commission (each new migration adds one undo here).
+    await ds.undoLastMigration();
     await ds.undoLastMigration();
     await ds.undoLastMigration();
     await ds.undoLastMigration();
@@ -392,8 +435,9 @@ it('runs every migration up, down and up again', async () => {
     await expect(ds.query(ride, ['+85510000011', cutQuoteId, 1500, 15_700])).rejects.toThrow(/check constraint/);
 
     // A quote priced before surge reads 1.0x and receipt lines from its own card's fee (500 here, so a backfill
-    // that ignored the card would show). Undo eight times: RBAC, staff auth, history indexes, ratings, the ledger's driver index,
+    // that ignored the card would show). Undo nine times: driver verifications, RBAC, staff auth, history indexes, ratings, the ledger's driver index,
     // driver_ledger_entries, rides_commission, quotes_surge (each new migration adds one undo here).
+    await ds.undoLastMigration();
     await ds.undoLastMigration();
     await ds.undoLastMigration();
     await ds.undoLastMigration();
@@ -418,8 +462,9 @@ it('runs every migration up, down and up again', async () => {
     ]);
 
     // A quote priced before rate cards existed points at the seeded card of its vehicle type afterwards, and
-    // reads duration 0, the duration it was priced with. Undo eleven times: RBAC, staff auth, history indexes, ratings, the ledger's driver index,
+    // reads duration 0, the duration it was priced with. Undo twelve times: driver verifications, RBAC, staff auth, history indexes, ratings, the ledger's driver index,
     // driver_ledger_entries, rides_commission, quotes_surge, the created_at index, quotes.duration_s, then rate cards (each new migration adds one undo here).
+    await ds.undoLastMigration();
     await ds.undoLastMigration();
     await ds.undoLastMigration();
     await ds.undoLastMigration();
@@ -444,8 +489,9 @@ it('runs every migration up, down and up again', async () => {
     ]);
 
     // A phone registered before the locale column existed must read English after the migration.
-    // Undo twelve times: RBAC, staff auth, history indexes, ratings, the ledger's driver index, driver_ledger_entries, rides_commission, quotes_surge,
+    // Undo thirteen times: driver verifications, RBAC, staff auth, history indexes, ratings, the ledger's driver index, driver_ledger_entries, rides_commission, quotes_surge,
     // the created_at index, quotes.duration_s, rate cards, then the locale column (each new migration adds one undo here).
+    await ds.undoLastMigration();
     await ds.undoLastMigration();
     await ds.undoLastMigration();
     await ds.undoLastMigration();

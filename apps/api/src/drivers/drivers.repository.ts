@@ -4,8 +4,11 @@ import {
   type DriverAvailabilityAction,
   type DriverProfile,
   type DriverVerification,
+  type DriverVerificationAttempt,
   type Earnings,
   type EarningsQuery,
+  type KycProviderName,
+  type LivenessPrompt,
   driverTransition,
 } from '@lern/contracts';
 import { Injectable } from '@nestjs/common';
@@ -31,6 +34,14 @@ const EARNINGS = `
   FROM driver_ledger_entries e JOIN rides r ON r.id = e.ride_id, b
   WHERE e.driver_id = $1 AND e.kind = 'commission' AND e.currency = 'KHR' AND e.created_at >= b.lo AND e.created_at < b.hi
   GROUP BY 1 ORDER BY 1`;
+
+const iso = (col: string) => `to_char(${col} AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')`;
+// What the driver sees of an attempt: never decided_by, decision_summary or licence_qr_text. A capture past its window
+// reads expired before anything writes it.
+const ATTEMPT = `id, provider,
+  CASE WHEN status = 'pending_capture' AND expires_at <= now() THEN 'expired' ELSE status END AS status,
+  liveness_prompt AS "livenessPrompt", ${iso('expires_at')} AS "expiresAt", decision_reason AS "decisionReason",
+  ${iso('created_at')} AS "createdAt"`;
 
 @Injectable()
 export class DriversRepository {
@@ -87,6 +98,63 @@ export class DriversRepository {
 
   earnings(driverId: string, q: EarningsQuery): Promise<Earnings['buckets']> {
     return this.db.query(EARNINGS, [driverId, q.by, q.from, q.to]);
+  }
+
+  // Lock order for verification writes: this drivers row first, then driver_verifications
+  async lockVerification(tx: EntityManager, userId: string): Promise<DriverVerification | undefined> {
+    const [row] = await tx.query<{ verification: DriverVerification }[]>(
+      'SELECT verification FROM drivers WHERE user_id = $1 FOR UPDATE',
+      [userId],
+    );
+    return row?.verification;
+  }
+
+  // Lazy expiry; a submitted attempt waits for its decision and never expires
+  async expireCaptures(tx: EntityManager, driverId: string): Promise<void> {
+    await tx.query(
+      `UPDATE driver_verifications SET status = 'expired', updated_at = now()
+       WHERE driver_id = $1 AND status = 'pending_capture' AND expires_at <= now()`,
+      [driverId],
+    );
+  }
+
+  async openAttempt(m: EntityManager, driverId: string): Promise<DriverVerificationAttempt | undefined> {
+    const [row] = await m.query<DriverVerificationAttempt[]>(
+      `SELECT ${ATTEMPT} FROM driver_verifications WHERE driver_id = $1 AND status IN ('pending_capture', 'submitted')`,
+      [driverId],
+    );
+    return row;
+  }
+
+  async attemptsInLastDay(tx: EntityManager, driverId: string): Promise<number> {
+    const [{ n }] = await tx.query<{ n: number }[]>(
+      `SELECT count(*)::int AS n FROM driver_verifications WHERE driver_id = $1 AND created_at > now() - interval '24 hours'`,
+      [driverId],
+    );
+    return n;
+  }
+
+  async insertAttempt(
+    tx: EntityManager,
+    driverId: string,
+    provider: KycProviderName,
+    livenessPrompt: LivenessPrompt | null,
+  ): Promise<DriverVerificationAttempt> {
+    const [row] = await tx.query<DriverVerificationAttempt[]>(
+      `INSERT INTO driver_verifications (driver_id, provider, status, liveness_prompt, expires_at)
+       VALUES ($1, $2, 'pending_capture', $3, now() + interval '30 minutes')
+       RETURNING ${ATTEMPT}`,
+      [driverId, provider, livenessPrompt],
+    );
+    return row;
+  }
+
+  async latestAttempt(driverId: string): Promise<DriverVerificationAttempt | undefined> {
+    const [row] = await this.db.query<DriverVerificationAttempt[]>(
+      `SELECT ${ATTEMPT} FROM driver_verifications WHERE driver_id = $1 ORDER BY created_at DESC, id DESC LIMIT 1`,
+      [driverId],
+    );
+    return row;
   }
 
   async state(userId: string): Promise<{ verification: DriverVerification; availability: DriverAvailability } | undefined> {

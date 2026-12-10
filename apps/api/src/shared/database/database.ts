@@ -31,6 +31,7 @@ import { CreateRatings1795507200000 } from './migrations/1795507200000-create-ra
 import { RidesHistoryIndexes1795593600000 } from './migrations/1795593600000-rides-history-indexes';
 import { StaffAuthAndDropAdminRole1795680000000 } from './migrations/1795680000000-staff-auth-and-drop-admin-role';
 import { AdminRbacAndAuditLog1795766400000 } from './migrations/1795766400000-admin-rbac-and-audit-log';
+import { CreateDriverVerifications1795852800000 } from './migrations/1795852800000-create-driver-verifications';
 
 // Migrations are listed, not globbed, so the same list works from ts (tests) and dist (CLI)
 export const migrations = [
@@ -66,6 +67,7 @@ export const migrations = [
   RidesHistoryIndexes1795593600000,
   StaffAuthAndDropAdminRole1795680000000,
   AdminRbacAndAuditLog1795766400000,
+  CreateDriverVerifications1795852800000,
 ];
 
 export function dataSourceOptions(url: string): DataSourceOptions {

@@ -4,6 +4,8 @@ import { DRIVERS_CONFIG, type DriversConfig } from './drivers.config';
 import { DriversController } from './drivers.controller';
 import { DriversRepository } from './drivers.repository';
 import { DriversService } from './drivers.service';
+import { KycProvider } from './kyc.provider';
+import { ManualKycProvider } from './manual-kyc.provider';
 
 @Module({})
 export class DriversModule {
@@ -15,7 +17,13 @@ export class DriversModule {
       global: true,
       imports: [UsersModule],
       controllers: [DriversController],
-      providers: [{ provide: DRIVERS_CONFIG, useValue: config }, DriversRepository, DriversService],
+      providers: [
+        { provide: DRIVERS_CONFIG, useValue: config },
+        // shortcut: manual review is the only provider; M7.1b adds a KYC_PROVIDER env choice
+        { provide: KycProvider, useClass: ManualKycProvider },
+        DriversRepository,
+        DriversService,
+      ],
       exports: [DriversService],
     };
   }

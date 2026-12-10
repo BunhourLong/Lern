@@ -4,14 +4,37 @@ import type {
   DriverAvailabilityAction,
   DriverProfile,
   DriverVerification,
+  DriverVerificationAttempt,
   Earnings,
   EarningsQuery,
 } from '@lern/contracts';
-import { ConflictException, ForbiddenException, HttpStatus, Inject, Injectable, NotFoundException } from '@nestjs/common';
+import {
+  ConflictException,
+  ForbiddenException,
+  HttpException,
+  HttpStatus,
+  Inject,
+  Injectable,
+  NotFoundException,
+} from '@nestjs/common';
 import { DataSource, type EntityManager } from 'typeorm';
+import { PG_UNIQUE_VIOLATION, pgErrorCode } from '../shared/database/pg-error';
 import { UsersService } from '../users/users.service';
 import { DRIVERS_CONFIG, type DriversConfig } from './drivers.config';
 import { DriversRepository } from './drivers.repository';
+import { KycProvider } from './kyc.provider';
+
+const ATTEMPTS_PER_DAY = 5;
+
+// Same shape as the rides' INVALID_TRANSITION 409: clients branch on `code` and get the open attempt to resume
+function inProgress(attempt: DriverVerificationAttempt): ConflictException {
+  return new ConflictException({
+    statusCode: HttpStatus.CONFLICT,
+    code: 'VERIFICATION_IN_PROGRESS',
+    message: 'A verification attempt is already open',
+    attempt,
+  });
+}
 
 @Injectable()
 export class DriversService {
@@ -19,6 +42,7 @@ export class DriversService {
     private readonly db: DataSource,
     private readonly drivers: DriversRepository,
     private readonly users: UsersService,
+    private readonly kyc: KycProvider,
     @Inject(DRIVERS_CONFIG) private readonly config: DriversConfig,
   ) {}
 
@@ -46,6 +70,48 @@ export class DriversService {
 
   verification(userId: string): Promise<DriverVerification | undefined> {
     return this.drivers.verification(userId);
+  }
+
+  // Opens a verification attempt for a driver still waiting for review. The drivers row lock serialises a driver's
+  // starts; the one-open index is the backstop behind it.
+  async startVerification(userId: string): Promise<DriverVerificationAttempt> {
+    try {
+      return await this.db.transaction(async (tx) => {
+        const verification = await this.drivers.lockVerification(tx, userId);
+        if (!verification) throw new NotFoundException('Not a driver');
+        if (verification !== 'pending') {
+          throw new ConflictException({
+            statusCode: HttpStatus.CONFLICT,
+            code: 'VERIFICATION_NOT_OPEN',
+            message: 'Driver is not waiting for verification',
+            verification,
+          });
+        }
+        await this.drivers.expireCaptures(tx, userId);
+        const open = await this.drivers.openAttempt(tx, userId);
+        if (open) throw inProgress(open);
+        if ((await this.drivers.attemptsInLastDay(tx, userId)) >= ATTEMPTS_PER_DAY) {
+          throw new HttpException(
+            { statusCode: HttpStatus.TOO_MANY_REQUESTS, code: 'VERIFICATION_ATTEMPT_LIMIT', message: 'Too many verification attempts today' },
+            HttpStatus.TOO_MANY_REQUESTS,
+          );
+        }
+        const { provider, livenessPrompt } = this.kyc.start();
+        return this.drivers.insertAttempt(tx, userId, provider, livenessPrompt);
+      });
+    } catch (err) {
+      const constraint = (err as { constraint?: unknown }).constraint;
+      if (pgErrorCode(err) !== PG_UNIQUE_VIOLATION || constraint !== 'driver_verifications_one_open_idx') throw err;
+      // The failed transaction is gone; read the winner's attempt outside it
+      const open = await this.drivers.openAttempt(this.db.manager, userId);
+      throw open ? inProgress(open) : err;
+    }
+  }
+
+  async latestVerification(userId: string): Promise<DriverVerificationAttempt> {
+    const attempt = await this.drivers.latestAttempt(userId);
+    if (!attempt) throw new NotFoundException('No verification attempt');
+    return attempt;
   }
 
   // Going online needs a verified driver; going offline doesn't (a suspended driver must be able to stop).
