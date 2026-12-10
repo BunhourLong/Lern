@@ -210,7 +210,8 @@ a {
   border-color: var(--border);
 }
 
-.staff-page {
+.staff-page,
+.audit-page {
   overflow-wrap: anywhere;
 }
 
@@ -221,6 +222,22 @@ a {
 .staff-form {
   max-width: 24rem;
   margin-block: 1rem;
+}
+
+.audit-form {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 15rem), 1fr));
+  align-items: start;
+  margin-block: 1rem;
+}
+
+.audit-form button,
+.audit-form [role='alert'] {
+  grid-column: 1 / -1;
+  justify-self: start;
+}
+
+.audit-form small {
+  color: var(--text-muted);
 }
 
 .staff-form textarea {
@@ -238,20 +255,28 @@ a {
   gap: 0.5rem;
 }
 
-.staff-page dt {
+.staff-page dt,
+.audit-table dt {
   font-weight: 600;
 }
 
-.staff-page dd {
+.staff-page dd,
+.audit-table dd {
   margin: 0 0 0.5rem;
 }
 
-.staff-table {
+.staff-table,
+.audit-table {
   overflow-x: auto;
   margin-block: 1rem;
 }
 
-.staff-table table {
+.audit-table {
+  position: relative;
+}
+
+.staff-table table,
+.audit-table table {
   width: 100%;
   min-width: 36rem;
   border-collapse: collapse;
@@ -260,19 +285,40 @@ a {
 
 .staff-table caption,
 .staff-table th,
-.staff-table td {
+.staff-table td,
+.audit-table caption,
+.audit-table th,
+.audit-table td {
   padding: 0.5rem 0.75rem;
   text-align: start;
 }
 
-.staff-table caption {
+.staff-table caption,
+.audit-table caption {
   font-weight: 700;
 }
 
 .staff-table th,
-.staff-table td {
+.staff-table td,
+.audit-table th,
+.audit-table td {
   border-bottom: 1px solid var(--border);
   vertical-align: top;
+}
+
+.audit-entry-id {
+  position: absolute;
+  inline-size: 1px;
+  block-size: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+.audit-table pre {
+  max-inline-size: 30rem;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
 
 .invite-revoke-form {

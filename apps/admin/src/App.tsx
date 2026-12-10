@@ -1,4 +1,5 @@
 import type { RouteObject } from 'react-router';
+import { AuditLogPage } from './audit/AuditLogPage';
 import { LoginPage } from './auth/LoginPage';
 import { MfaCallbackPage } from './auth/MfaCallbackPage';
 import { RequirePermission, RequireSession } from './auth/session';
@@ -40,6 +41,10 @@ export const routes: RouteObject[] = [
             { path: '/roles', element: <RolesListPage /> },
             { path: '/roles/:id', element: <RoleDetailPage /> },
           ],
+        },
+        {
+          element: <RequirePermission permission="audit.view" />,
+          children: [{ path: '/audit', element: <AuditLogPage /> }],
         },
         { path: '*', element: <NotFoundPage /> },
       ],
