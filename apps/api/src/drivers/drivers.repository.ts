@@ -5,6 +5,7 @@ import {
   type DriverProfile,
   type DriverVerification,
   type DriverVerificationAttempt,
+  DRIVER_UPDATED_EVENT,
   type Earnings,
   type EarningsQuery,
   type KycProviderName,
@@ -139,14 +140,31 @@ export class DriversRepository {
     driverId: string,
     provider: KycProviderName,
     livenessPrompt: LivenessPrompt | null,
+    status: 'pending_capture' | 'approved',
   ): Promise<DriverVerificationAttempt> {
+    // An approved attempt (dev provider) is decided by the system: decided_at set, decided_by null
     const [row] = await tx.query<DriverVerificationAttempt[]>(
-      `INSERT INTO driver_verifications (driver_id, provider, status, liveness_prompt, expires_at)
-       VALUES ($1, $2, 'pending_capture', $3, now() + interval '30 minutes')
+      `INSERT INTO driver_verifications (driver_id, provider, status, liveness_prompt, decided_at, expires_at)
+       VALUES ($1, $2, $4::text, $3, CASE WHEN $4::text = 'approved' THEN now() END, now() + interval '30 minutes')
        RETURNING ${ATTEMPT}`,
-      [driverId, provider, livenessPrompt],
+      [driverId, provider, livenessPrompt, status],
     );
     return row;
+  }
+
+  // Called with the drivers row already locked (lockVerification). Invariant 7: the approval queues its nudge in the
+  // same transaction; the payload is empty because the client re-reads GET /drivers/me.
+  async approve(tx: EntityManager, userId: string): Promise<void> {
+    const [, approved] = await tx.query<[unknown, number]>(
+      `UPDATE drivers SET verification = 'verified' WHERE user_id = $1 AND verification = 'pending'`,
+      [userId],
+    );
+    // Defence in depth: the lock already made this caller the only one to see 'pending'
+    if (approved !== 1) throw new Error(`driver ${userId} was not pending at approval`);
+    await tx.query(`INSERT INTO outbox_events (topic, recipients, payload) VALUES ($1, ARRAY[$2]::uuid[], '{}')`, [
+      DRIVER_UPDATED_EVENT,
+      userId,
+    ]);
   }
 
   async latestAttempt(driverId: string): Promise<DriverVerificationAttempt | undefined> {

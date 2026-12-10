@@ -36,6 +36,12 @@ export const driverProfileSchema = applyDriverSchema.extend({
 });
 export type DriverProfile = z.infer<typeof driverProfileSchema>;
 
+// Server push to the driver when their profile changed (verification decided). A nudge with no data: the client
+// re-reads GET /drivers/me, so a late or repeated event can never roll it back.
+export const DRIVER_UPDATED_EVENT = 'driver:updated';
+export const driverUpdatedSchema = z.strictObject({});
+export type DriverUpdated = z.infer<typeof driverUpdatedSchema>;
+
 export const setAvailabilitySchema = z.object({ online: z.boolean() });
 export type SetAvailability = z.infer<typeof setAvailabilitySchema>;
 

@@ -8,12 +8,11 @@ import { isolatedDatabase } from './support/isolated-database';
 
 let app: INestApplication<App>;
 let url: string;
-let databaseUrl: string;
 
 // Own database: drivers stopped by another suite keep a fresh location for 60 s and would soak up 15 s offers
 beforeAll(async () => {
-  databaseUrl = await isolatedDatabase();
-  app = await bootApp({}, { DATABASE_URL: databaseUrl, MATCHING_WORKER: true, SWEEP_INTERVAL_MS: 500 });
+  // KYC_PROVIDER=dev: simulated drivers verify through POST /drivers/me/verification
+  app = await bootApp({}, { DATABASE_URL: await isolatedDatabase(), MATCHING_WORKER: true, SWEEP_INTERVAL_MS: 500, KYC_PROVIDER: 'dev' });
   await app.listen(0, '127.0.0.1');
   url = await app.getUrl();
 });
@@ -40,7 +39,6 @@ const hasInversion = (received: readonly { id: string; version: number }[]): boo
 it('clients recover through the reconnect flow while sockets are dropped at random', async () => {
   const sim = await Simulation.start({
     api: url,
-    databaseUrl,
     router: straight,
     drivers: 2,
     riders: 2,
@@ -91,7 +89,6 @@ it('clients recover through the reconnect flow while sockets are dropped at rand
 it('delivers ride updates and points late and out of order, and the ordering rules hold', async () => {
   const sim = await Simulation.start({
     api: url,
-    databaseUrl,
     router: straight,
     drivers: 3,
     riders: 3,

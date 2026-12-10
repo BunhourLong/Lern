@@ -19,6 +19,7 @@ import {
 } from '@nestjs/common';
 import { DataSource, type EntityManager } from 'typeorm';
 import { PG_UNIQUE_VIOLATION, pgErrorCode } from '../shared/database/pg-error';
+import { OutboxService } from '../outbox/outbox.service';
 import { UsersService } from '../users/users.service';
 import { DRIVERS_CONFIG, type DriversConfig } from './drivers.config';
 import { DriversRepository } from './drivers.repository';
@@ -43,6 +44,7 @@ export class DriversService {
     private readonly drivers: DriversRepository,
     private readonly users: UsersService,
     private readonly kyc: KycProvider,
+    private readonly outbox: OutboxService,
     @Inject(DRIVERS_CONFIG) private readonly config: DriversConfig,
   ) {}
 
@@ -75,8 +77,9 @@ export class DriversService {
   // Opens a verification attempt for a driver still waiting for review. The drivers row lock serialises a driver's
   // starts; the one-open index is the backstop behind it.
   async startVerification(userId: string): Promise<DriverVerificationAttempt> {
+    let attempt: DriverVerificationAttempt;
     try {
-      return await this.db.transaction(async (tx) => {
+      attempt = await this.db.transaction(async (tx) => {
         const verification = await this.drivers.lockVerification(tx, userId);
         if (!verification) throw new NotFoundException('Not a driver');
         if (verification !== 'pending') {
@@ -96,8 +99,11 @@ export class DriversService {
             HttpStatus.TOO_MANY_REQUESTS,
           );
         }
-        const { provider, livenessPrompt } = this.kyc.start();
-        return this.drivers.insertAttempt(tx, userId, provider, livenessPrompt);
+        const { provider, livenessPrompt, status } = this.kyc.start();
+        const inserted = await this.drivers.insertAttempt(tx, userId, provider, livenessPrompt, status);
+        // Lock order: drivers row (locked above), attempts, then the drivers update and its outbox row
+        if (status === 'approved') await this.drivers.approve(tx, userId);
+        return inserted;
       });
     } catch (err) {
       const constraint = (err as { constraint?: unknown }).constraint;
@@ -106,6 +112,8 @@ export class DriversService {
       const open = await this.drivers.openAttempt(this.db.manager, userId);
       throw open ? inProgress(open) : err;
     }
+    if (attempt.status === 'approved') this.outbox.kick();
+    return attempt;
   }
 
   async latestVerification(userId: string): Promise<DriverVerificationAttempt> {

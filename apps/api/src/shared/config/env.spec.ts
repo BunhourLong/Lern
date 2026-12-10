@@ -5,6 +5,7 @@ const valid = {
   REDIS_URL: 'redis://127.0.0.1:6379',
   OTP_PROVIDER: 'dev',
   PUSH_PROVIDER: 'dev',
+  KYC_PROVIDER: 'manual',
   JWT_SECRET: 'a-test-secret-that-is-32-chars-long',
 };
 
@@ -111,6 +112,17 @@ it('rejects a URL with the wrong scheme without echoing it (URLs carry passwords
 it('has no default OTP provider, so no deploy gets the fixed dev code by accident', () => {
   expect(() => parseEnv({ ...valid, OTP_PROVIDER: undefined })).toThrow(/OTP_PROVIDER/);
   expect(() => parseEnv({ ...valid, OTP_PROVIDER: 'twilio' })).toThrow(/OTP_PROVIDER/);
+});
+
+it('has no default KYC provider, so no deploy auto-approves drivers by accident', () => {
+  expect(() => parseEnv({ ...valid, KYC_PROVIDER: undefined })).toThrow(/KYC_PROVIDER/);
+  expect(() => parseEnv({ ...valid, KYC_PROVIDER: 'didit' })).toThrow(/KYC_PROVIDER/);
+  expect(parseEnv({ ...valid, KYC_PROVIDER: 'dev' }).KYC_PROVIDER).toBe('dev');
+});
+
+it('refuses the dev KYC provider in production', () => {
+  expect(() => parseEnv({ ...valid, KYC_PROVIDER: 'dev', NODE_ENV: 'production' })).toThrow(/not allowed in production\n.*KYC_PROVIDER/);
+  expect(parseEnv({ ...valid, NODE_ENV: 'production' }).KYC_PROVIDER).toBe('manual');
 });
 
 it('requires a JWT secret long enough for HS256, without echoing it', () => {

@@ -3,7 +3,7 @@ import { z } from 'zod';
 import { osrmRouter } from './osrm.router';
 import { Simulation } from './simulation';
 
-// pnpm sim --drivers 5 --riders 3 --speed 4 [--chaos-ms 5000] [--jitter-ms 200]   (dev stack + api with OTP_PROVIDER=dev; Ctrl-C prints the summary)
+// pnpm sim --drivers 5 --riders 3 --speed 4 [--chaos-ms 5000] [--jitter-ms 200]   (dev stack + api with OTP_PROVIDER=dev KYC_PROVIDER=dev; Ctrl-C prints the summary)
 const { values } = parseArgs({
   options: {
     api: { type: 'string', default: 'http://127.0.0.1:3000' },
@@ -27,10 +27,9 @@ const flags = z
     'jitter-ms': z.coerce.number().int().min(1).optional(),
   })
   .parse(values);
-const databaseUrl = z.string().min(1, 'DATABASE_URL is not set (read from apps/api/.env)').parse(process.env.DATABASE_URL);
 
 async function main(): Promise<void> {
-  const sim = await Simulation.start({ ...flags, chaosMs: flags['chaos-ms'], jitterMs: flags['jitter-ms'], databaseUrl, router: osrmRouter(flags.osrm) });
+  const sim = await Simulation.start({ ...flags, chaosMs: flags['chaos-ms'], jitterMs: flags['jitter-ms'], router: osrmRouter(flags.osrm) });
   console.log(`running: ${flags.drivers} drivers, ${flags.riders} riders; Ctrl-C to stop`);
   process.once('SIGINT', () => {
     void sim.stop().then((summary) => console.log(JSON.stringify(summary)));

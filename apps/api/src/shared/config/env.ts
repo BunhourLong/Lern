@@ -14,6 +14,8 @@ const Env = z.object({
   // No default: a deploy that forgets it would silently send no pushes
   PUSH_PROVIDER: z.enum(['dev', 'fcm']),
   FIREBASE_SERVICE_ACCOUNT_PATH: z.string().min(1).optional(),
+  // No default: dev approves every driver verification on start, so each deploy must choose it
+  KYC_PROVIDER: z.enum(['manual', 'dev']),
   // HS256 key: at least 256 bits; generate with `openssl rand -base64 48`
   JWT_SECRET: z.string().min(32),
   // Matching (PLAN.md §2.4)
@@ -90,6 +92,9 @@ const Env = z.object({
 }).refine((env) => env.APP_STORE_URL_ANDROID === undefined || env.APP_MIN_VERSION_ANDROID !== undefined, {
   message: 'Required with its store URL',
   path: ['APP_MIN_VERSION_ANDROID'],
+}).refine((env) => env.NODE_ENV !== 'production' || env.KYC_PROVIDER !== 'dev', {
+  message: 'dev approves every driver without a check: not allowed in production',
+  path: ['KYC_PROVIDER'],
 }).refine((env) => !env.ADMIN_ENABLED || env.STAFF_MFA_PROVIDER !== undefined, {
   message: 'Required when ADMIN_ENABLED is true',
   path: ['STAFF_MFA_PROVIDER'],

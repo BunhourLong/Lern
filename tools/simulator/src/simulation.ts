@@ -4,11 +4,9 @@ import { randomPoint } from './geo';
 import type { Router } from './osrm.router';
 import { SimDriver } from './sim-driver';
 import { SimRider } from './sim-rider';
-import { verifyDriver } from './verify-driver';
 
 export type SimOptions = {
   api: string;
-  databaseUrl: string;
   router: Router;
   drivers: number;
   riders: number;
@@ -55,8 +53,8 @@ export class Simulation {
         const p = phone();
         const first = await api.signIn(p);
         await api.applyDriver(first.token);
-        await verifyDriver(o.databaseUrl, first.userId);
         const session = await api.signIn(p); // a fresh token carries the driver role
+        await api.verifyDriver(session.token);
         await api.goOnline(session.token);
         const socket = await api.connect(session.token);
         sockets.push(socket);

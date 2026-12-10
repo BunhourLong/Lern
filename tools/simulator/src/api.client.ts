@@ -4,6 +4,7 @@ import {
   type ActiveRides,
   availabilitySchema,
   driverProfileSchema,
+  driverVerificationAttemptSchema,
   IDEMPOTENCY_KEY_HEADER,
   meSchema,
   type Point,
@@ -35,6 +36,12 @@ export class ApiClient {
 
   async applyDriver(token: string): Promise<void> {
     await this.send('POST', '/drivers/me', driverProfileSchema, token, { vehicleType: 'remork', plate: 'SIM 1A-0000' });
+  }
+
+  // Needs a driver token. Only the dev KYC provider approves on start; manual review would leave the driver unable to go online
+  async verifyDriver(token: string): Promise<void> {
+    const { status } = await this.send('POST', '/drivers/me/verification', driverVerificationAttemptSchema, token, {});
+    if (status !== 'approved') throw new Error(`driver verification is ${status}: start the API with KYC_PROVIDER=dev`);
   }
 
   activeRides(token: string): Promise<ActiveRides> {
