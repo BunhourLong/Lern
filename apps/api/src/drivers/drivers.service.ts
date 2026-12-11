@@ -1,4 +1,6 @@
 import type {
+  AdminDriverVerificationDetail,
+  AdminDriverVerificationItem,
   ApplyDriver,
   Availability,
   DriverAvailabilityAction,
@@ -19,6 +21,7 @@ import {
 } from '@nestjs/common';
 import { DataSource, type EntityManager } from 'typeorm';
 import { PG_UNIQUE_VIOLATION, pgErrorCode } from '../shared/database/pg-error';
+import type { KeysetCursor } from '../shared/pagination/cursor';
 import { OutboxService } from '../outbox/outbox.service';
 import { UsersService } from '../users/users.service';
 import { DRIVERS_CONFIG, type DriversConfig } from './drivers.config';
@@ -114,6 +117,48 @@ export class DriversService {
     }
     if (attempt.status === 'approved') this.outbox.kick();
     return attempt;
+  }
+
+  // Staff review (admin), read on the caller's manager and written inside the admin's transaction, which holds the
+  // staff locks and writes the audit line. The admin kicks the outbox after its commit.
+  reviewQueue(after: KeysetCursor | null, limit: number): Promise<(AdminDriverVerificationItem & { cursorAt: string })[]> {
+    return this.drivers.reviewQueue(after, limit);
+  }
+
+  reviewDetail(m: EntityManager, id: string): Promise<AdminDriverVerificationDetail | undefined> {
+    return this.drivers.reviewDetail(m, id);
+  }
+
+  attemptDriverId(m: EntityManager, id: string): Promise<string | undefined> {
+    return this.drivers.attemptDriverId(m, id);
+  }
+
+  // Decides a submitted attempt; returns the driver's verification before it. Approval also verifies the driver, so it
+  // needs them pending; a refusal only closes the attempt (the driver stays as they are and may start again), and its
+  // reason is what the driver reads. Lock order as in startVerification: the drivers row, then the attempt.
+  async decideVerification(
+    tx: EntityManager,
+    id: string,
+    driverId: string,
+    staffUserId: string,
+    decision: { outcome: 'approved' } | { outcome: 'rejected'; reason: string },
+  ): Promise<DriverVerification> {
+    const before = (await this.drivers.lockVerification(tx, driverId))!; // the attempt's FK keeps the row
+    if (decision.outcome === 'approved' && before !== 'pending') {
+      throw new ConflictException({ statusCode: HttpStatus.CONFLICT, code: 'DRIVER_NOT_PENDING', message: 'Driver is not waiting for verification', verification: before });
+    }
+    const reason = decision.outcome === 'rejected' ? decision.reason : null;
+    if (!(await this.drivers.decide(tx, id, driverId, decision.outcome, staffUserId, reason))) {
+      throw new ConflictException({
+        statusCode: HttpStatus.CONFLICT,
+        code: 'VERIFICATION_NOT_SUBMITTED',
+        message: 'The attempt is not waiting for a decision',
+        attempt: await this.drivers.reviewDetail(tx, id),
+      });
+    }
+    if (decision.outcome === 'approved') await this.drivers.approve(tx, driverId);
+    else await this.drivers.announce(tx, driverId);
+    return before;
   }
 
   async latestVerification(userId: string): Promise<DriverVerificationAttempt> {

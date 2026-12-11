@@ -1,4 +1,6 @@
 import {
+  type AdminDriverVerificationDetail,
+  type AdminDriverVerificationItem,
   type ApplyDriver,
   type DriverAvailability,
   type DriverAvailabilityAction,
@@ -14,6 +16,7 @@ import {
 } from '@lern/contracts';
 import { Injectable } from '@nestjs/common';
 import { DataSource, type EntityManager } from 'typeorm';
+import type { KeysetCursor } from '../shared/pagination/cursor';
 
 const PROFILE = 'vehicle_type AS "vehicleType", plate, verification, availability';
 // What the driver owes in KHR (negative = owes). KHR only: cents never add to riel.
@@ -43,6 +46,14 @@ const ATTEMPT = `id, provider,
   CASE WHEN status = 'pending_capture' AND expires_at <= now() THEN 'expired' ELSE status END AS status,
   liveness_prompt AS "livenessPrompt", ${iso('expires_at')} AS "expiresAt", decision_reason AS "decisionReason",
   ${iso('created_at')} AS "createdAt"`;
+
+// What staff review sees of an attempt (v) and its driver (d): the licence text and who decided too, never a phone
+const ADMIN_ITEM = `v.id, v.driver_id AS "driverId", v.provider, ${iso('v.created_at')} AS "createdAt"`;
+const ADMIN_DETAIL = `${ADMIN_ITEM},
+  CASE WHEN v.status = 'pending_capture' AND v.expires_at <= now() THEN 'expired' ELSE v.status END AS status,
+  v.liveness_prompt AS "livenessPrompt", v.licence_qr_text AS "licenceQrText", ${iso('v.expires_at')} AS "expiresAt",
+  v.decision_reason AS "decisionReason", v.decided_by AS "decidedBy", ${iso('v.decided_at')} AS "decidedAt",
+  json_build_object('userId', d.user_id, 'verification', d.verification) AS driver`;
 
 @Injectable()
 export class DriversRepository {
@@ -161,10 +172,53 @@ export class DriversRepository {
     );
     // Defence in depth: the lock already made this caller the only one to see 'pending'
     if (approved !== 1) throw new Error(`driver ${userId} was not pending at approval`);
+    await this.announce(tx, userId);
+  }
+
+  // Tells the driver's app to re-read its profile and attempt; inside the transaction of the change it announces
+  async announce(tx: EntityManager, userId: string): Promise<void> {
     await tx.query(`INSERT INTO outbox_events (topic, recipients, payload) VALUES ($1, ARRAY[$2]::uuid[], '{}')`, [
       DRIVER_UPDATED_EVENT,
       userId,
     ]);
+  }
+
+  // Staff review queue: submitted attempts, oldest first. cursorAt keeps microseconds; (created_at, id) breaks ties.
+  // shortcut: filters and sorts without a (status, created_at) index; add a partial index on submitted once the queue
+  // or the table grows past a few thousand rows.
+  reviewQueue(after: KeysetCursor | null, limit: number): Promise<(AdminDriverVerificationItem & { cursorAt: string })[]> {
+    return this.db.query(
+      `SELECT ${ADMIN_ITEM}, to_char(v.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS "cursorAt"
+       FROM driver_verifications v
+       WHERE v.status = 'submitted' AND ($1::timestamptz IS NULL OR (v.created_at, v.id) > ($1, $2::uuid))
+       ORDER BY v.created_at, v.id
+       LIMIT $3`,
+      [after?.at ?? null, after?.id ?? null, limit],
+    );
+  }
+
+  async reviewDetail(m: EntityManager, id: string): Promise<AdminDriverVerificationDetail | undefined> {
+    const [row] = await m.query<AdminDriverVerificationDetail[]>(
+      `SELECT ${ADMIN_DETAIL} FROM driver_verifications v JOIN drivers d ON d.user_id = v.driver_id WHERE v.id = $1`,
+      [id],
+    );
+    return row;
+  }
+
+  // driver_id never changes, so this needs no lock
+  async attemptDriverId(m: EntityManager, id: string): Promise<string | undefined> {
+    const [row] = await m.query<{ driverId: string }[]>('SELECT driver_id AS "driverId" FROM driver_verifications WHERE id = $1', [id]);
+    return row?.driverId;
+  }
+
+  // Called with the drivers row already locked (lockVerification). false = the attempt isn't waiting for a decision.
+  async decide(tx: EntityManager, id: string, driverId: string, status: 'approved' | 'rejected', staffUserId: string, reason: string | null): Promise<boolean> {
+    const [, decided] = await tx.query<[unknown, number]>(
+      `UPDATE driver_verifications SET status = $3, decided_by = $4, decided_at = now(), decision_reason = $5, updated_at = now()
+       WHERE id = $1 AND driver_id = $2 AND status = 'submitted'`,
+      [id, driverId, status, staffUserId, reason],
+    );
+    return decided === 1;
   }
 
   async latestAttempt(driverId: string): Promise<DriverVerificationAttempt | undefined> {

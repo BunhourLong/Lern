@@ -22,3 +22,4 @@ export * from './admin-roles.schema';
 export * from './admin-audit.schema';
 export * from './admin-staff.schema';
 export * from './admin-invites.schema';
+export * from './admin-driver-verifications.schema';

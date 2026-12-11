@@ -1,10 +1,13 @@
 import { Client } from '@duosecurity/duo_universal';
 import { DynamicModule, Module, type Provider } from '@nestjs/common';
 import { APP_GUARD } from '@nestjs/core';
+import { OutboxModule } from '../outbox/outbox.module';
 import type { Config } from '../shared/config/env';
 import { AdminAuditController } from './admin-audit.controller';
 import { AdminAuditRepository } from './admin-audit.repository';
 import { AdminAuditService } from './admin-audit.service';
+import { AdminDriverVerificationsController } from './admin-driver-verifications.controller';
+import { AdminDriverVerificationsService } from './admin-driver-verifications.service';
 import { AdminInvitesController } from './admin-invites.controller';
 import { AdminInvitesRepository } from './admin-invites.repository';
 import { AdminInvitesService } from './admin-invites.service';
@@ -43,10 +46,20 @@ export class AdminModule {
     if (!config.ADMIN_ENABLED) throw new Error('AdminModule needs ADMIN_ENABLED=true');
     return {
       module: AdminModule,
-      controllers: [StaffAuthController, AdminRolesController, AdminAuditController, AdminStaffController, AdminInvitesController],
+      // DriversService comes from the global DriversModule
+      imports: [OutboxModule],
+      controllers: [
+        StaffAuthController,
+        AdminRolesController,
+        AdminAuditController,
+        AdminStaffController,
+        AdminInvitesController,
+        AdminDriverVerificationsController,
+      ],
       providers: [
         AdminAuditRepository,
         AdminAuditService,
+        AdminDriverVerificationsService,
         AdminInvitesRepository,
         AdminInvitesService,
         AdminRolesRepository,
