@@ -1,4 +1,5 @@
 import type {
+  AdminDriverState,
   AdminDriverVerificationDetail,
   AdminDriverVerificationItem,
   ApplyDriver,
@@ -73,8 +74,8 @@ export class DriversService {
     return { buckets: await this.drivers.earnings(userId, query) };
   }
 
-  verification(userId: string): Promise<DriverVerification | undefined> {
-    return this.drivers.verification(userId);
+  verification(userId: string, tx?: EntityManager): Promise<DriverVerification | undefined> {
+    return this.drivers.verification(userId, tx);
   }
 
   // Opens a verification attempt for a driver still waiting for review. The drivers row lock serialises a driver's
@@ -161,6 +162,33 @@ export class DriversService {
     return before;
   }
 
+  // Staff suspend, unsuspend or ban, inside the admin's transaction (as decideVerification). Under the drivers row lock:
+  // the guarded move (409 DRIVER_STATE otherwise); then a driver leaving verified stops being matchable: available goes
+  // offline (admin_stop), and one holding an offer or on a trip is refused (409 DRIVER_BUSY, the transaction rolls back).
+  // Only the driver's lock, never a ride's or offer's: that keeps the lock order ride → driver → offer.
+  async moveVerification(
+    tx: EntityManager,
+    driverId: string,
+    from: readonly DriverVerification[],
+    to: DriverVerification,
+  ): Promise<{ before: AdminDriverState; after: AdminDriverState }> {
+    const before = await this.drivers.lockState(tx, driverId);
+    if (!before) throw new NotFoundException('Driver not found');
+    const refuse = (code: string, message: string) => new ConflictException({ statusCode: HttpStatus.CONFLICT, code, message, ...before });
+    if (!(await this.drivers.setVerification(tx, driverId, from, to))) throw refuse('DRIVER_STATE', 'Driver is not in a state this move starts from');
+    let { availability } = before;
+    if (to !== 'verified') {
+      if (availability === 'reserved' || availability === 'on_trip') throw refuse('DRIVER_BUSY', 'Driver is holding an offer or on a trip');
+      if (availability === 'available') {
+        // The row is locked and was available, so this can't miss
+        if (!(await this.drivers.move(tx, driverId, 'admin_stop'))) throw new Error(`driver ${driverId} was not available at admin_stop`);
+        availability = 'offline';
+      }
+    }
+    await this.drivers.announce(tx, driverId);
+    return { before, after: { verification: to, availability } };
+  }
+
   async latestVerification(userId: string): Promise<DriverVerificationAttempt> {
     const attempt = await this.drivers.latestAttempt(userId);
     if (!attempt) throw new NotFoundException('No verification attempt');
@@ -172,13 +200,9 @@ export class DriversService {
   async setOnline(userId: string, online: boolean): Promise<Availability> {
     const state = await this.drivers.state(userId);
     if (!state) throw new NotFoundException('Not a driver');
-    if (online && state.verification !== 'verified') {
-      throw new ForbiddenException({
-        statusCode: HttpStatus.FORBIDDEN,
-        message: 'Driver is not verified',
-        verification: state.verification,
-      });
-    }
+    const notVerified = (verification: DriverVerification) =>
+      new ForbiddenException({ statusCode: HttpStatus.FORBIDDEN, message: 'Driver is not verified', verification });
+    if (online && state.verification !== 'verified') throw notVerified(state.verification);
     const target = online ? 'available' : 'offline';
     if (state.availability === target) return { availability: target };
     // Going offline never checks: a driver in debt must be able to stop
@@ -186,9 +210,12 @@ export class DriversService {
     if (await this.drivers.move(this.db.manager, userId, online ? 'go_online' : 'go_offline', online ? limitMinor : undefined)) {
       return { availability: target };
     }
-    // The move missed: a simultaneous identical request (a double tap) may have made it first
-    const availability = (await this.drivers.state(userId))?.availability;
+    // The move missed: a simultaneous identical request (a double tap) may have made it first, or staff suspended or
+    // banned the driver since the read above
+    const now = await this.drivers.state(userId);
+    const availability = now?.availability;
     if (availability === target) return { availability: target };
+    if (online && now && now.verification !== 'verified') throw notVerified(now.verification);
     if (online && !(await this.drivers.withinDebtLimit(userId, limitMinor))) {
       throw new ForbiddenException({
         statusCode: HttpStatus.FORBIDDEN,

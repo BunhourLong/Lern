@@ -17,7 +17,8 @@ export const driverAvailabilitySchema = z.enum(['offline', 'available', 'reserve
 export type DriverAvailability = z.infer<typeof driverAvailabilitySchema>;
 
 // go_* = the driver's toggle; reserve/release = an offer made/ended; assign = offer accepted; finish = ride ended;
-// debt_stop = ride ended past the commission debt limit; time_out = the presence sweep took a silent driver offline
+// debt_stop = ride ended past the commission debt limit; time_out = the presence sweep took a silent driver offline;
+// admin_stop = staff suspended or banned an available driver
 export const driverAvailabilityActionSchema = z.enum([
   'go_online',
   'go_offline',
@@ -27,6 +28,7 @@ export const driverAvailabilityActionSchema = z.enum([
   'finish',
   'debt_stop',
   'time_out',
+  'admin_stop',
 ]);
 export type DriverAvailabilityAction = z.infer<typeof driverAvailabilityActionSchema>;
 

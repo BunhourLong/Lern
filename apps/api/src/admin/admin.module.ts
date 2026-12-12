@@ -8,6 +8,8 @@ import { AdminAuditRepository } from './admin-audit.repository';
 import { AdminAuditService } from './admin-audit.service';
 import { AdminDriverVerificationsController } from './admin-driver-verifications.controller';
 import { AdminDriverVerificationsService } from './admin-driver-verifications.service';
+import { AdminDriversController } from './admin-drivers.controller';
+import { AdminDriversService } from './admin-drivers.service';
 import { AdminInvitesController } from './admin-invites.controller';
 import { AdminInvitesRepository } from './admin-invites.repository';
 import { AdminInvitesService } from './admin-invites.service';
@@ -55,11 +57,13 @@ export class AdminModule {
         AdminStaffController,
         AdminInvitesController,
         AdminDriverVerificationsController,
+        AdminDriversController,
       ],
       providers: [
         AdminAuditRepository,
         AdminAuditService,
         AdminDriverVerificationsService,
+        AdminDriversService,
         AdminInvitesRepository,
         AdminInvitesService,
         AdminRolesRepository,

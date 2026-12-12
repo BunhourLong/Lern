@@ -1,4 +1,5 @@
 import {
+  type AdminDriverState,
   type AdminDriverVerificationDetail,
   type AdminDriverVerificationItem,
   type ApplyDriver,
@@ -75,8 +76,8 @@ export class DriversRepository {
     return row;
   }
 
-  async verification(userId: string): Promise<DriverVerification | undefined> {
-    const [row] = await this.db.query<{ verification: DriverVerification }[]>(
+  async verification(userId: string, manager = this.db.manager): Promise<DriverVerification | undefined> {
+    const [row] = await manager.query<{ verification: DriverVerification }[]>(
       'SELECT verification FROM drivers WHERE user_id = $1',
       [userId],
     );
@@ -84,14 +85,16 @@ export class DriversRepository {
   }
 
   // One guarded move of the availability machine, logged in the same statement; false = the driver isn't in
-  // the move's `from` state, or (with limitMinor) owes more than it. The debt guard sits in the UPDATE's own snapshot,
-  // so a ride end committing its debit and debt_stop together is seen whole or not at all.
+  // the move's `from` state, isn't verified (go_online), or (with limitMinor) owes more than it. The debt guard sits in
+  // the UPDATE's own snapshot, so a ride end committing its debit and debt_stop together is seen whole or not at all.
   async move(m: EntityManager, driverId: string, action: DriverAvailabilityAction, limitMinor?: number): Promise<boolean> {
     const { from, to } = driverTransition(action);
     const debt = limitMinor === undefined ? '' : ` AND ${KHR_BALANCE} >= -$5::bigint`;
+    // A suspend or ban committing after the caller read `verified` must still stop the driver going online
+    const verified = action === 'go_online' ? ` AND verification = 'verified'` : '';
     const rows = await m.query<unknown[]>(
       `WITH moved AS (
-         UPDATE drivers SET availability = $3 WHERE user_id = $1 AND availability = $2${debt} RETURNING user_id
+         UPDATE drivers SET availability = $3 WHERE user_id = $1 AND availability = $2${verified}${debt} RETURNING user_id
        )
        INSERT INTO driver_availability_events (driver_id, action, from_state, to_state)
        SELECT user_id, $4, $2, $3 FROM moved
@@ -114,11 +117,21 @@ export class DriversRepository {
 
   // Lock order for verification writes: this drivers row first, then driver_verifications
   async lockVerification(tx: EntityManager, userId: string): Promise<DriverVerification | undefined> {
-    const [row] = await tx.query<{ verification: DriverVerification }[]>(
-      'SELECT verification FROM drivers WHERE user_id = $1 FOR UPDATE',
-      [userId],
+    return (await this.lockState(tx, userId))?.verification;
+  }
+
+  async lockState(tx: EntityManager, userId: string): Promise<AdminDriverState | undefined> {
+    const [row] = await tx.query<AdminDriverState[]>('SELECT verification, availability FROM drivers WHERE user_id = $1 FOR UPDATE', [userId]);
+    return row;
+  }
+
+  // Guarded staff move of the verification; false = the driver isn't in any of `from`
+  async setVerification(tx: EntityManager, userId: string, from: readonly DriverVerification[], to: DriverVerification): Promise<boolean> {
+    const [, moved] = await tx.query<[unknown, number]>(
+      'UPDATE drivers SET verification = $2 WHERE user_id = $1 AND verification = ANY($3::text[])',
+      [userId, to, from],
     );
-    return row?.verification;
+    return moved === 1;
   }
 
   // Lazy expiry; a submitted attempt waits for its decision and never expires

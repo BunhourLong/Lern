@@ -11,6 +11,7 @@ const LEGAL = new Set([
   'on_trip finish',
   'on_trip debt_stop',
   'available time_out',
+  'available admin_stop',
 ]);
 
 const combos = driverAvailabilitySchema.options.flatMap((from) =>
@@ -34,4 +35,8 @@ it('goes online, holds an offer, drives the trip and is free again', () => {
 
 it('times out a silent available driver to offline', () => {
   expect(driverTransition('time_out')).toEqual({ from: 'available', to: 'offline' });
+});
+
+it('stops an available driver when staff suspend or ban them', () => {
+  expect(driverTransition('admin_stop')).toEqual({ from: 'available', to: 'offline' });
 });
