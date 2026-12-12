@@ -5,6 +5,7 @@ import { io, type Socket } from 'socket.io-client';
 import request from 'supertest';
 import type { App } from 'supertest/types';
 import { DataSource } from 'typeorm';
+import { OutboxService } from '../src/outbox/outbox.service';
 import { type Actor, bootApp, signIn } from './support/actors';
 import { lockTable } from './support/gate';
 import { isolatedDatabase } from './support/isolated-database';
@@ -51,11 +52,14 @@ const listen = async (a: Actor) => {
   return { events, take };
 };
 // Delivered through the outbox after everything sent before it: events up to it are everything the test caused
-const sentinel = (a: Actor) =>
-  db().query(`INSERT INTO outbox_events (topic, recipients, payload) VALUES ($1, ARRAY[$2]::uuid[], '{"sentinel":true}')`, [
+const sentinel = async (a: Actor) => {
+  await db().query(`INSERT INTO outbox_events (topic, recipients, payload) VALUES ($1, ARRAY[$2]::uuid[], '{"sentinel":true}')`, [
     DRIVER_UPDATED_EVENT,
     a.id,
   ]);
+  // Wake delivery after the insert so five race rounds do not wait for five one-second polls.
+  app.get(OutboxService).kick();
+};
 
 beforeAll(async () => {
   // Own database: the race gate counts lock waiters across the whole database, and one test adds a trigger
