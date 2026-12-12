@@ -67,3 +67,8 @@ it('never carries a session’s token hash or CSRF token', () => {
   };
   expect(staffSessionItemSchema.parse({ ...session, tokenHash: 'h', csrfToken: 'c' })).toEqual(session);
 });
+
+it('takes only the internal note from a user force-logout body, never a target or a permission', () => {
+  expect(optionalStaffReasonSchema.parse({ reason: '  recovery  ', userId: ID, permission: 'users.force_logout' }))
+    .toEqual({ reason: 'recovery' });
+});

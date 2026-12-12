@@ -19,6 +19,8 @@ import { AdminRolesService } from './admin-roles.service';
 import { AdminStaffController } from './admin-staff.controller';
 import { AdminStaffRepository } from './admin-staff.repository';
 import { AdminStaffService } from './admin-staff.service';
+import { AdminUsersController } from './admin-users.controller';
+import { AdminUsersService } from './admin-users.service';
 import { DevStaffMfaProvider } from './dev-staff-mfa.provider';
 import { deriveMfaStateKey } from './domain/mfa-state';
 import { DUO_CLIENT, DuoStaffMfaProvider } from './duo-staff-mfa.provider';
@@ -58,12 +60,14 @@ export class AdminModule {
         AdminInvitesController,
         AdminDriverVerificationsController,
         AdminDriversController,
+        AdminUsersController,
       ],
       providers: [
         AdminAuditRepository,
         AdminAuditService,
         AdminDriverVerificationsService,
         AdminDriversService,
+        AdminUsersService,
         AdminInvitesRepository,
         AdminInvitesService,
         AdminRolesRepository,

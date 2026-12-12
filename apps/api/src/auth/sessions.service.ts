@@ -25,8 +25,11 @@ export class SessionsService {
 
   async start(phone: string, code: string): Promise<TokenPair> {
     if (!(await this.otp.verify(phone, code))) throw new UnauthorizedException('Invalid code');
-    const userId = await this.users.findOrCreateByPhone(phone);
-    return this.db.transaction((tx) => this.issue(tx, userId, randomUUID()));
+    // Hold the user row through issuance. Login before revokeAll is included, login after it survives.
+    return this.db.transaction(async (tx) => {
+      const userId = await this.users.findOrCreateByPhone(tx, phone);
+      return this.issue(tx, userId, randomUUID());
+    });
   }
 
   async refresh(refreshToken: string): Promise<TokenPair> {
@@ -57,11 +60,16 @@ export class SessionsService {
     });
   }
 
+  async revokeAll(tx: EntityManager, userId: string): Promise<number> {
+    await this.users.lockForLogout(tx, userId);
+    return this.sessions.revokeAll(tx, userId);
+  }
+
   private async issue(tx: EntityManager, userId: string, familyId: string): Promise<TokenPair> {
     const refreshToken = randomBytes(32).toString('base64url');
     await this.sessions.insert(tx, userId, familyId, hash(refreshToken), REFRESH_TTL_SECONDS);
     // Roles are re-read on every refresh, so a role change reaches the token within its 15-minute life
-    const accessToken = await this.tokens.sign({ id: userId, roles: await this.users.roles(userId) });
+    const accessToken = await this.tokens.sign({ id: userId, roles: await this.users.roles(tx, userId) }, familyId);
     return { accessToken, refreshToken };
   }
 }

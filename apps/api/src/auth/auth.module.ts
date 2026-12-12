@@ -49,7 +49,7 @@ export class AuthModule {
         // Global guard lives here because it needs this module's JwtService
         { provide: APP_GUARD, useClass: AuthGuard },
       ],
-      exports: [AccessTokenService],
+      exports: [AccessTokenService, SessionsService],
     };
   }
 }

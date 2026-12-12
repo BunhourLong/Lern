@@ -1,4 +1,6 @@
 import { Injectable, Logger, type OnModuleDestroy, type OnModuleInit } from '@nestjs/common';
+import { z } from 'zod';
+import { DISCONNECT_SESSIONS, sessionRoom } from '../auth/session-room';
 import { NotificationsService } from '../notifications/notifications.service';
 import { RealtimeGateway } from '../realtime/realtime.gateway';
 import { type OutboxEvent, OutboxRepository } from './outbox.repository';
@@ -58,6 +60,15 @@ export class OutboxService implements OnModuleInit, OnModuleDestroy {
   private async send(events: OutboxEvent[]): Promise<void> {
     // First, since it can fail: a failed batch is retried, and emits can't be taken back
     await this.notifications.enqueue(events);
-    for (const e of events) this.realtime.server.to(e.recipients.map((id) => `user:${id}`)).emit(e.topic, e.payload);
+    for (const e of events) {
+      if (e.topic === DISCONNECT_SESSIONS) {
+        const [id] = e.recipients;
+        const families = z.array(z.uuid()).parse(e.payload);
+        const rooms = [sessionRoom(id), ...families.map((sid) => sessionRoom(id, sid))];
+        this.realtime.disconnectSessions(rooms);
+      } else {
+        this.realtime.server.to(e.recipients.map((id) => `user:${id}`)).emit(e.topic, e.payload);
+      }
+    }
   }
 }

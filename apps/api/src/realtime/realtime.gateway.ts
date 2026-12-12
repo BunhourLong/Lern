@@ -11,8 +11,9 @@ import { Redis } from 'ioredis';
 import type { Server, Socket } from 'socket.io';
 import { AccessTokenService } from '../auth/access-token.service';
 import type { AuthUser } from '../auth/auth.decorators';
+import { sessionRoom } from '../auth/session-room';
 
-export type SocketData = { user: AuthUser; expiresAt: number };
+export type SocketData = { user: AuthUser; expiresAt: number; sid?: string };
 
 // Push channel only (commands stay REST). Auth runs once, in the handshake; rooms: user:{id} (ride events go
 // to the participants' user rooms, so there are no ride rooms to leave). WebSocket only: long-polling would
@@ -59,8 +60,8 @@ export class RealtimeGateway implements OnGatewayInit, OnGatewayConnection, OnAp
       const { token } = socket.handshake.auth as { token?: unknown };
       this.tokens
         .verify(typeof token === 'string' ? token : '')
-        .then(({ user, expiresAt }) => {
-          Object.assign(socket.data as SocketData, { user, expiresAt });
+        .then(({ user, expiresAt, sid }) => {
+          Object.assign(socket.data as SocketData, { user, expiresAt, sid });
           next();
         })
         .catch(() => next(new Error('Unauthorized')));
@@ -72,14 +73,24 @@ export class RealtimeGateway implements OnGatewayInit, OnGatewayConnection, OnAp
     return this.pub.status === 'ready';
   }
 
+  disconnectSessions(rooms: string[]): void {
+    // The Redis adapter can defer the local disconnect past the next emit in this batch.
+    // Close local sockets first, then fan out to the other instances.
+    const namespace = this.server.of('/');
+    for (const room of rooms) {
+      for (const id of namespace.adapter.rooms.get(room) ?? []) namespace.sockets.get(id)?.disconnect(true);
+    }
+    this.server.in(rooms).disconnectSockets(true);
+  }
+
   onApplicationShutdown(): void {
     this.pub.disconnect();
     this.sub.disconnect();
   }
 
   handleConnection(socket: Socket): void {
-    const { user, expiresAt } = socket.data as SocketData;
-    void socket.join(`user:${user.id}`);
+    const { user, expiresAt, sid } = socket.data as SocketData;
+    void socket.join([`user:${user.id}`, sessionRoom(user.id, sid)]);
     // A socket must not outlive its token (bans, role changes); the client reconnects with a fresh one.
     // Per-connection timer, not a business timer: it dies with the socket.
     const timer = setTimeout(() => socket.disconnect(true), expiresAt - Date.now());

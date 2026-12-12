@@ -11,7 +11,7 @@ import {
 } from '@nestjs/common';
 import { createCipheriv, createDecipheriv, createHash, randomBytes } from 'node:crypto';
 import { catchError, concatMap, from, type Observable, of, throwError } from 'rxjs';
-import { DataSource } from 'typeorm';
+import { DataSource, type EntityManager } from 'typeorm';
 
 type Req = {
   method: string;
@@ -41,6 +41,22 @@ function open(sealed: Buffer, key: Buffer): unknown {
   return JSON.parse(Buffer.concat([decipher.update(sealed.subarray(28)), decipher.final()]).toString());
 }
 
+// A 204 needs no handler result. Insert its sealed receipt in the action's transaction so a lost
+// reply can never repeat a committed intervention. Concurrent duplicates wait for commit or rollback.
+export async function claimStaffNoContent(tx: EntityManager, actorId: string, key: string, command: unknown[]): Promise<boolean> {
+  const id: Id = [`staff:${actorId}`, key];
+  const material = JSON.stringify([...id, ...command]);
+  const requestHash = derive('request', material);
+  const claimed = await tx.query<unknown[]>(
+    `INSERT INTO idempotency_keys (scope, key, request_hash, response) VALUES ($1, $2, $3, $4)
+     ON CONFLICT DO NOTHING RETURNING 1`,
+    [...id, requestHash, seal(null, derive('response', material))],
+  );
+  if (claimed.length) return true;
+  await replay(tx, id, requestHash, material);
+  return false;
+}
+
 // Runs after the guards (so req.user or req.staff is set) and before validation. Only successes are stored; a failed
 // request releases its key, so the client can retry it once the problem is fixed.
 @Injectable()
@@ -63,7 +79,7 @@ export class IdempotencyInterceptor implements NestInterceptor {
        ON CONFLICT DO NOTHING RETURNING 1`,
       [...id, requestHash],
     );
-    if (claimed.length === 0) return of(await this.replay(id, requestHash, material));
+    if (claimed.length === 0) return of(await replay(this.db, id, requestHash, material));
 
     const responseKey = derive('response', material);
     return next.handle().pipe(
@@ -81,19 +97,19 @@ export class IdempotencyInterceptor implements NestInterceptor {
       ),
     );
   }
+}
 
-  private async replay(id: Id, requestHash: Buffer, material: string): Promise<unknown> {
-    const [row] = await this.db.query<{ request_hash: Buffer; response: Buffer | null }[]>(
-      'SELECT request_hash, response FROM idempotency_keys WHERE scope = $1 AND key = $2',
-      id,
-    );
-    if (row && !row.request_hash.equals(requestHash)) {
-      throw new UnprocessableEntityException('Idempotency-Key was already used for a different request');
-    }
-    // No row: the first attempt failed and released the key a moment ago, so a retry will run it
-    if (!row?.response) throw new ConflictException('A request with this Idempotency-Key is in progress');
-    return open(row.response, derive('response', material));
+async function replay(db: DataSource | EntityManager, id: Id, requestHash: Buffer, material: string): Promise<unknown> {
+  const [row] = await db.query<{ request_hash: Buffer; response: Buffer | null }[]>(
+    'SELECT request_hash, response FROM idempotency_keys WHERE scope = $1 AND key = $2',
+    id,
+  );
+  if (row && !row.request_hash.equals(requestHash)) {
+    throw new UnprocessableEntityException('Idempotency-Key was already used for a different request');
   }
+  // No row: the first attempt failed and released the key a moment ago, so a retry will run it
+  if (!row?.response) throw new ConflictException('A request with this Idempotency-Key is in progress');
+  return open(row.response, derive('response', material));
 }
 
 // For mutating routes: a retry with the same Idempotency-Key gets the original response instead of a second effect
