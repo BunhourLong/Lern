@@ -13,6 +13,7 @@ import { isolatedDatabase } from './support/isolated-database';
 // KYC_PROVIDER=dev: a start approves the driver at once (local development and the simulator)
 let app: INestApplication<App>;
 let url: string;
+let databaseUrl: string;
 const http = () => request(app.getHttpServer());
 const db = () => app.get(DataSource);
 const ROUTE = '/drivers/me/verification';
@@ -63,13 +64,40 @@ const sentinel = async (a: Actor) => {
 
 beforeAll(async () => {
   // Own database: the race gate counts lock waiters across the whole database, and one test adds a trigger
-  app = await bootApp({}, { DATABASE_URL: await isolatedDatabase(), KYC_PROVIDER: 'dev' });
+  databaseUrl = await isolatedDatabase();
+  app = await bootApp({}, { DATABASE_URL: databaseUrl, KYC_PROVIDER: 'dev' });
   await app.listen(0, '127.0.0.1');
   url = await app.getUrl();
 });
 
 afterEach(() => sockets.splice(0).forEach((s) => s.disconnect()));
 afterAll(() => app.close());
+
+it('refuses a misconfigured second API before it can serve requests alongside a local verification', async () => {
+  const local = await driver();
+  const other = await driver();
+  const refuseBoot = async (mode?: string) => {
+    const env = jest.replaceProperty(process, 'env', { ...process.env, NODE_ENV: mode });
+    try {
+      const second = await bootApp({}, { DATABASE_URL: databaseUrl });
+      await second.close();
+    } finally {
+      env.restore();
+    }
+  };
+
+  await expect(refuseBoot()).rejects.toThrow(/OTP_PROVIDER/);
+  await http().post('/auth/otp/verify').send({ phone: other.phone, code: 'bad' }).expect(HttpStatus.BAD_REQUEST);
+  await using gate = await lockTable(db(), 'drivers');
+  const pending = start(local).then((r) => r);
+  await gate.arrived(1);
+  await expect(refuseBoot('production')).rejects.toThrow(/OTP_PROVIDER/);
+  await gate.release();
+  expect((await pending).status).toBe(HttpStatus.CREATED);
+  expect(await rows(local)).toHaveLength(1);
+  expect(await rows(other)).toEqual([]);
+  expect(await verification(other)).toBe('pending');
+});
 
 it('approves the driver on start, lets them go online, and tells their socket to re-read the profile', async () => {
   const d = await driver();

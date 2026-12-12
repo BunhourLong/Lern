@@ -65,6 +65,10 @@ pnpm --filter @lern/mobile ios              # or android
 pnpm sim                                    # optional: simulated riders and drivers
 ```
 
+For the API, migrations and stats, set `NODE_ENV=development` in your local `apps/api/.env`.
+Only `development` and `test` allow dev providers, insecure admin cookies or HTTP Duo callbacks.
+The simulator needs the API running with `OTP_PROVIDER=dev KYC_PROVIDER=dev`. Use `KYC_PROVIDER=manual` for staff review.
+
 `pnpm test` runs the unit tests. `pnpm test:integration` runs against real Postgres and Redis in Testcontainers.
 
 ## Status

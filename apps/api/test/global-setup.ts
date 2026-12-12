@@ -21,6 +21,7 @@ export default async function globalSetup(): Promise<void> {
   ]);
   process.env.DATABASE_URL = pg.getConnectionUri();
   process.env.REDIS_URL = redis.getConnectionUrl();
+  process.env.NODE_ENV = 'test';
   process.env.OTP_PROVIDER = 'dev';
   process.env.PUSH_PROVIDER = 'dev';
   process.env.KYC_PROVIDER = 'manual';

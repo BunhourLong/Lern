@@ -1,11 +1,11 @@
+import { requireLocalProvider } from '../shared/config/env';
 import { StaffMfaProvider } from './staff-mfa.provider';
 
-// Local development only: approves every login without a second factor. parseEnv refuses it in production; the
-// constructor refuses it again in case a deploy sets NODE_ENV some other way.
+// Local development only: approves every login without a second factor.
 export class DevStaffMfaProvider extends StaffMfaProvider {
   constructor() {
     super();
-    if (process.env.NODE_ENV === 'production') throw new Error('DevStaffMfaProvider must not run in production');
+    requireLocalProvider();
   }
 
   begin(): Promise<{ status: 'approved' }> {

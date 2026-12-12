@@ -1,11 +1,11 @@
+import { requireLocalProvider } from '../shared/config/env';
 import { KycProvider } from './kyc.provider';
 
-// Local development and the simulator only: approves every driver on start, with no capture. parseEnv refuses it in
-// production; the constructor refuses it again in case a deploy sets NODE_ENV some other way.
+// Local development and the simulator only: approves every driver on start, with no capture.
 export class DevKycProvider extends KycProvider {
   constructor() {
     super();
-    if (process.env.NODE_ENV === 'production') throw new Error('DevKycProvider must not run in production');
+    requireLocalProvider();
   }
 
   start(): { provider: 'dev'; livenessPrompt: null; status: 'approved' } {
