@@ -162,10 +162,8 @@ export class DriversService {
     return before;
   }
 
-  // Staff suspend, unsuspend or ban, inside the admin's transaction (as decideVerification). Under the drivers row lock:
-  // the guarded move (409 DRIVER_STATE otherwise); then a driver leaving verified stops being matchable: available goes
-  // offline (admin_stop), and one holding an offer or on a trip is refused (409 DRIVER_BUSY, the transaction rolls back).
-  // Only the driver's lock, never a ride's or offer's: that keeps the lock order ride → driver → offer.
+  // Staff hold the backing ride lock first. Release/finish and admin_stop are never visible separately.
+  // The caller must cancel the corresponding work in this transaction or roll it back.
   async moveVerification(
     tx: EntityManager,
     driverId: string,
@@ -178,9 +176,12 @@ export class DriversService {
     if (!(await this.drivers.setVerification(tx, driverId, from, to))) throw refuse('DRIVER_STATE', 'Driver is not in a state this move starts from');
     let { availability } = before;
     if (to !== 'verified') {
-      if (availability === 'reserved' || availability === 'on_trip') throw refuse('DRIVER_BUSY', 'Driver is holding an offer or on a trip');
+      if (availability === 'reserved' || availability === 'on_trip') {
+        const action = availability === 'reserved' ? 'release' : 'finish';
+        if (!(await this.drivers.move(tx, driverId, action))) throw new Error(`locked driver could not ${action}`);
+        availability = 'available';
+      }
       if (availability === 'available') {
-        // The row is locked and was available, so this can't miss
         if (!(await this.drivers.move(tx, driverId, 'admin_stop'))) throw new Error(`driver ${driverId} was not available at admin_stop`);
         availability = 'offline';
       }

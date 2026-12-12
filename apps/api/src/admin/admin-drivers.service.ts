@@ -2,6 +2,7 @@ import type { AdminDriverState, AdminPermission, DriverVerification } from '@ler
 import { ForbiddenException, Injectable, NotFoundException, UnauthorizedException } from '@nestjs/common';
 import { DataSource } from 'typeorm';
 import { DriversService } from '../drivers/drivers.service';
+import { MatchingService } from '../matching/matching.service';
 import { OutboxService } from '../outbox/outbox.service';
 import { AdminAuditRepository } from './admin-audit.repository';
 import { AdminRolesRepository } from './admin-roles.repository';
@@ -15,14 +16,13 @@ const MOVES = {
 } as const satisfies Record<string, { permission: AdminPermission; from: readonly DriverVerification[]; to: DriverVerification }>;
 type AdminDriverMove = keyof typeof MOVES;
 
-// Suspend, unsuspend and ban, as AdminDriverVerificationsService decides: the staff locks (the actor's account, then
-// its roles, shared), the live permission, then DriversService locks the driver and moves it; the audit line commits
-// with it, and the driver hears of it once committed.
+// Lock order: staff account → roles → ride → driver → offer. Audit and all state changes commit together.
 @Injectable()
 export class AdminDriversService {
   constructor(
     private readonly db: DataSource,
     private readonly drivers: DriversService,
+    private readonly matching: MatchingService,
     private readonly roles: AdminRolesRepository,
     private readonly audit: AdminAuditRepository,
     private readonly outbox: OutboxService,
@@ -31,7 +31,7 @@ export class AdminDriversService {
   async move(actorId: string, rawUserId: string, step: AdminDriverMove, reason: string | undefined, ip: string): Promise<AdminDriverState> {
     const userId = rawUserId.toLowerCase();
     const { permission, from, to } = MOVES[step];
-    const after = await this.db.transaction(async (tx) => {
+    const { after, redispatch } = await this.db.transaction(async (tx) => {
       const roleIds = await this.roles.lockActor(tx, actorId);
       if (!roleIds) throw new UnauthorizedException(); // disabled while the request waited
       await this.roles.lock(tx, roleIds, 'SHARE');
@@ -43,7 +43,9 @@ export class AdminDriversService {
       if (!(await this.drivers.verification(userId, tx))) throw new NotFoundException('Driver not found');
       // Nobody moves their own driver account, super admin included
       if (isSelfAction(actor, userId)) throw new ForbiddenException();
+      const ride = step === 'unsuspend' ? undefined : await this.matching.lockDriverRide(tx, userId);
       const moved = await this.drivers.moveVerification(tx, userId, from, to);
+      const redispatch = step === 'unsuspend' ? undefined : await this.matching.cancelDriverWork(tx, userId, actorId, moved.before, ride);
       await this.audit.append(tx, {
         staffUserId: actorId,
         action: `driver.${step}`,
@@ -55,9 +57,10 @@ export class AdminDriversService {
         before: moved.before,
         after: moved.after,
       });
-      return moved.after;
+      return { after: moved.after, redispatch };
     });
     this.outbox.kick();
+    if (redispatch) this.matching.redispatch(redispatch);
     return after;
   }
 }

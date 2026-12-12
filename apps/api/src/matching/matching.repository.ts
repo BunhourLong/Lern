@@ -1,4 +1,4 @@
-import { OFFER_UPDATED_EVENT, type Offer, type Point, type VehicleType } from '@lern/contracts';
+import { OFFER_UPDATED_EVENT, type Offer, type Point, type RideStatus, type VehicleType } from '@lern/contracts';
 import { Injectable } from '@nestjs/common';
 import { DataSource, type EntityManager } from 'typeorm';
 
@@ -32,6 +32,8 @@ export type MatchingStats = {
 
 export type Candidate = Point & { driverId: string; distanceM: number };
 export type RankedCandidate = Candidate & { etaS: number };
+
+export type DriverRide = { id: string; status: RideStatus };
 
 // What must exist for a driver (alias d) to be in each state
 export type Unbackable = 'reserved' | 'on_trip';
@@ -100,16 +102,51 @@ export class MatchingRepository {
     return row.id;
   }
 
-  // The ride stopped searching: its pending offer (if any) ends; returns that offer's driver
-  async cancelPending(m: EntityManager, rideId: string): Promise<string | undefined> {
+  // One snapshot for both partial indexes: an accept can turn the pending offer into an assignment.
+  // Lock by ride id alone so the row returned after a wait reflects a concurrent accept/start/cancel.
+  async lockDriverRide(m: EntityManager, driverId: string): Promise<DriverRide | undefined> {
+    const [ride] = await m.query<DriverRide[]>(
+      `SELECT id, status FROM rides WHERE id IN (
+         SELECT ride_id FROM ride_offers WHERE driver_id = $1 AND status = 'pending'
+         UNION ALL
+         SELECT id FROM rides WHERE driver_id = $1 AND status IN ('driver_assigned', 'driver_arrived', 'in_progress')
+       ) AND (driver_id IS NULL OR driver_id = $1) ORDER BY id FOR UPDATE`,
+      [driverId],
+    );
+    return ride;
+  }
+
+  // Recheck after the driver lock in a fresh snapshot. Neither a stale availability nor a second
+  // backing row may leave an assignment on a restricted driver.
+  async hasWork(m: EntityManager, driverId: string): Promise<boolean> {
+    const rows = await m.query<unknown[]>(
+      `SELECT 1 FROM drivers d WHERE user_id = $1 AND (EXISTS (${BACKING.reserved}) OR EXISTS (${BACKING.on_trip}))`,
+      [driverId],
+    );
+    return rows.length > 0;
+  }
+
+  // Decline and expiry used to take offer then driver. Serialize on the ride before either write,
+  // otherwise a restriction holding the driver could wait on the offer while its owner waits on us.
+  async lockOfferRide(m: EntityManager, offerId: string, driverId?: string): Promise<void> {
+    await m.query(
+      `SELECT id FROM rides WHERE id = (
+         SELECT ride_id FROM ride_offers WHERE id = $1 AND status = 'pending' AND ($2::uuid IS NULL OR driver_id = $2)
+       ) FOR UPDATE`,
+      [offerId, driverId ?? null],
+    );
+  }
+
+  // Staff may only withdraw the target driver's reservation. A terminal ride ends any pending offer.
+  async cancelPending(m: EntityManager, rideId: string, driverId?: string): Promise<string | undefined> {
     const [row] = await m.query<{ driverId: string }[]>(
       `WITH o AS (
          UPDATE ride_offers SET status = 'cancelled', responded_at = now()
-         WHERE ride_id = $1 AND status = 'pending'
+         WHERE ride_id = $1 AND status = 'pending' AND ($2::uuid IS NULL OR driver_id = $2)
          RETURNING *
        ), ${OUTBOX}
        SELECT driver_id AS "driverId" FROM o`,
-      [rideId],
+      [rideId, driverId ?? null],
     );
     return row?.driverId;
   }

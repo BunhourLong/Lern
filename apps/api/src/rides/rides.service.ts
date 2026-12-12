@@ -1,6 +1,7 @@
 import {
   type ActiveRides,
   type CancelReason,
+  DRIVER_RESTRICTED_REASON,
   type CreateRating,
   type Rating,
   type Receipt,
@@ -80,6 +81,12 @@ export class RidesService {
     } catch (err) {
       throw conflict(err);
     }
+  }
+
+  // Staff already hold the ride and driver locks. Availability, audit and the kick belong to their caller.
+  async cancelForRestriction(m: EntityManager, rideId: string, driverId: string, staffId: string): Promise<boolean> {
+    const t = rideTransition('cancel', 'admin')!;
+    return !!(await this.rides.transition(driverId, rideId, 'admin', 'cancel', t, DRIVER_RESTRICTED_REASON, m, staffId));
   }
 
   // arrive → start → complete, each only by the ride's assigned driver

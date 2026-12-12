@@ -1,5 +1,6 @@
 import {
   type CancelReason,
+  type DRIVER_RESTRICTED_REASON,
   type CreateRating,
   type Money,
   type Point,
@@ -34,6 +35,7 @@ const OUTBOX = `outbox AS (
 const MAY_MOVE = {
   rider: 'rider_id = $1',
   driver: 'driver_id = $1',
+  admin: 'driver_id = $1', // $1 is the restricted driver, $7 the authenticated staff member
   system: '$1::uuid IS NULL',
   // Only through an accepted offer (matching), which already checked the driver
   accept: 'driver_id IS NULL',
@@ -99,8 +101,9 @@ export class RidesRepository {
     actor: RideActor,
     action: RideAction,
     t: { from: readonly RideStatus[]; to: RideStatus },
-    cancelReason?: CancelReason,
-    m: EntityManager = this.db.manager,
+    cancelReason: CancelReason | typeof DRIVER_RESTRICTED_REASON | undefined,
+    m: EntityManager,
+    staffId?: string,
   ): Promise<MovedRide | undefined> {
     const accept = action === 'accept';
     const [row] = await m.query<MovedRide[]>(
@@ -109,13 +112,14 @@ export class RidesRepository {
          WHERE id = $2 AND status = ANY($3) AND ${MAY_MOVE[accept ? 'accept' : actor]}
          RETURNING *
        ), event AS (
-         INSERT INTO ride_events (ride_id, seq, status, actor, actor_id) SELECT id, version, status, $5, $1 FROM ride
+         INSERT INTO ride_events (ride_id, seq, status, actor, actor_id, staff_actor_id)
+         SELECT id, version, status, $5, CASE WHEN $5 = 'admin' THEN NULL ELSE $1::uuid END, $7 FROM ride
        ), ledger AS (
          INSERT INTO driver_ledger_entries (driver_id, ride_id, kind, amount_minor, currency)
          SELECT driver_id, id, 'commission', -commission_minor, currency FROM ride WHERE status = 'completed'
        ), ${OUTBOX}
        SELECT ${RIDE}, driver_id AS "driverId" FROM ride`,
-      [userId, rideId, t.from, t.to, actor, cancelReason ?? null],
+      [userId, rideId, t.from, t.to, actor, cancelReason ?? null, staffId ?? null],
     );
     return row;
   }

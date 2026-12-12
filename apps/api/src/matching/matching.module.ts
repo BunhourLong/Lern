@@ -15,6 +15,9 @@ export class MatchingModule {
   static forRoot(config: MatchingConfig): DynamicModule {
     return {
       module: MatchingModule,
+      // Share this configured instance with admin without starting a second matching worker.
+      global: true,
+      exports: [MatchingService],
       imports: [LocationModule, OutboxModule, RidesModule],
       controllers: [ActiveRideController, OffersController],
       providers: [{ provide: MATCHING_CONFIG, useValue: config }, EtaProvider, MatchingRepository, MatchingService, MatchingWorker],

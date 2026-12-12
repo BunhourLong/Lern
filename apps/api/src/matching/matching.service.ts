@@ -1,6 +1,6 @@
-import type { Offer, Ride } from '@lern/contracts';
+import type { AdminDriverState, Offer, Ride } from '@lern/contracts';
 import { ConflictException, HttpStatus, Inject, Injectable, Logger, NotFoundException } from '@nestjs/common';
-import { DataSource } from 'typeorm';
+import { DataSource, type EntityManager } from 'typeorm';
 import { DriversService } from '../drivers/drivers.service';
 import { OutboxService } from '../outbox/outbox.service';
 import { RidesService } from '../rides/rides.service';
@@ -8,7 +8,7 @@ import { MatchingQueue, type Retry } from '../shared/queue/matching-queue';
 import { searchRadiusM } from './domain/search-radius';
 import { EtaProvider } from './eta.provider';
 import { MATCHING_CONFIG, type MatchingConfig } from './matching.config';
-import { MatchingRepository } from './matching.repository';
+import { type DriverRide, MatchingRepository } from './matching.repository';
 
 const SWEEP_BATCH = 100;
 const RECONCILE_BATCH = 100;
@@ -74,12 +74,42 @@ export class MatchingService {
     }
   }
 
+  // The staff transaction locks the ride before moving the driver and cancelling their work.
+  lockDriverRide(m: EntityManager, driverId: string) {
+    return this.offers.lockDriverRide(m, driverId);
+  }
+
+  // Inside the same transaction as the restriction. Never lock a newly discovered ride under the
+  // driver lock. A changed assignment or inconsistent availability needs a fresh staff decision.
+  async cancelDriverWork(
+    m: EntityManager, driverId: string, staffId: string, before: AdminDriverState, ride: DriverRide | undefined,
+  ): Promise<string | undefined> {
+    const busy = () => new ConflictException({
+      statusCode: HttpStatus.CONFLICT, code: 'DRIVER_BUSY', message: 'Driver work changed or is missing. Refresh and try again.', ...before,
+    });
+    let redispatch: string | undefined;
+    if (before.availability === 'reserved') {
+      if (!ride || !(await this.offers.cancelPending(m, ride.id, driverId))) throw busy();
+      if (ride.status === 'searching') redispatch = ride.id;
+    } else if (before.availability === 'on_trip') {
+      if (ride?.status === 'in_progress') {
+        throw new ConflictException({
+          statusCode: HttpStatus.CONFLICT, code: 'DRIVER_IN_PROGRESS', message: 'Trip in progress. No restriction applied. Escalate to support.', ...before,
+        });
+      }
+      if (!ride || !(await this.rides.cancelForRestriction(m, ride.id, driverId, staffId))) throw busy();
+    }
+    if (await this.offers.hasWork(m, driverId)) throw busy();
+    return redispatch;
+  }
+
   // The offer's timer (invariant 9). Re-checks state: an answered offer is left alone, and one that isn't due by
   // the DB clock yet (the timer's clock ran ahead) asks to run again when it is. An expired offer frees its
   // driver, tells them, and the ride moves on to the next driver.
   async expire(offerId: string): Promise<void | Retry> {
     let retryInMs: number | undefined;
     const expired = await this.db.transaction(async (m) => {
+      await this.offers.lockOfferRide(m, offerId);
       const offer = await this.offers.expire(m, offerId);
       if (offer) await this.drivers.move(m, offer.driverId, 'release');
       else retryInMs = await this.offers.remainingMs(m, offerId);
@@ -115,14 +145,20 @@ export class MatchingService {
 
   async decline(driverId: string, offerId: string): Promise<Offer> {
     const offer = await this.db.transaction(async (m) => {
+      await this.offers.lockOfferRide(m, offerId, driverId);
       const declined = await this.offers.decline(m, offerId, driverId);
       // A driver who isn't reserved has drifted; the reconciler repairs that
       if (declined) await this.drivers.move(m, driverId, 'release');
       return declined;
     });
     if (!offer) throw await this.conflict(driverId, offerId, 'declined');
-    this.queue.sync(offer.rideId).catch((err: Error) => this.logger.warn(`sync of ${offer.rideId} not queued: ${err.message}`));
+    this.redispatch(offer.rideId);
     return offer;
+  }
+
+  // Postcommit only. The sweep picks up any searching ride left without an offer if enqueue fails.
+  redispatch(rideId: string): void {
+    this.queue.sync(rideId).catch((err: Error) => this.logger.warn(`sync of ${rideId} not queued: ${err.message}`));
   }
 
   async pendingOffer(driverId: string): Promise<Offer | null> {

@@ -48,7 +48,7 @@ export class AdminModule {
     if (!config.ADMIN_ENABLED) throw new Error('AdminModule needs ADMIN_ENABLED=true');
     return {
       module: AdminModule,
-      // DriversService comes from the global DriversModule
+      // DriversService and MatchingService come from their configured global modules.
       imports: [OutboxModule],
       controllers: [
         StaffAuthController,

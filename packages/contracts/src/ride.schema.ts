@@ -18,8 +18,8 @@ export type RideStatus = z.infer<typeof rideStatusSchema>;
 export const rideActionSchema = z.enum(['accept', 'arrive', 'start', 'complete', 'expire', 'cancel']);
 export type RideAction = z.infer<typeof rideActionSchema>;
 
-// system = server timers/jobs (search deadline); admin actions arrive in M7
-export const rideActorSchema = z.enum(['rider', 'driver', 'system']);
+// Internal event actors. Neither actor identity nor staff notes travel in ride snapshots.
+export const rideActorSchema = z.enum(['rider', 'driver', 'system', 'admin']);
 export type RideActor = z.infer<typeof rideActorSchema>;
 
 export const createRideSchema = z.object({ quoteId: z.uuid() });
@@ -51,6 +51,9 @@ export const cancelReasonSchema = z.enum([
   'other',
 ]);
 export type CancelReason = z.infer<typeof cancelReasonSchema>;
+
+// Server-only reason. Participants cannot submit it through cancelRideSchema.
+export const DRIVER_RESTRICTED_REASON = 'driver_restricted';
 
 export const cancelRideSchema = z.object({ reason: cancelReasonSchema });
 export type CancelRide = z.infer<typeof cancelRideSchema>;

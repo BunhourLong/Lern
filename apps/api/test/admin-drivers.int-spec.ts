@@ -1,15 +1,19 @@
 import { randomUUID } from 'node:crypto';
 import { HttpStatus, type INestApplication } from '@nestjs/common';
-import { adminDriverStateSchema, DRIVER_UPDATED_EVENT, type Point, type Quote, type Ride, type TokenPair } from '@lern/contracts';
+import { adminDriverStateSchema, DRIVER_UPDATED_EVENT, OFFER_UPDATED_EVENT, RIDE_UPDATED_EVENT, offerSchema, type ActiveRides, type Point, type Quote, type Ride, type TokenPair } from '@lern/contracts';
 import { io, type Socket } from 'socket.io-client';
 import request from 'supertest';
 import type { App } from 'supertest/types';
 import { DataSource } from 'typeorm';
+import { AdminAuditRepository } from '../src/admin/admin-audit.repository';
 import { MatchingService } from '../src/matching/matching.service';
 import { OutboxService } from '../src/outbox/outbox.service';
+import { RidesService } from '../src/rides/rides.service';
+import { MatchingQueue } from '../src/shared/queue/matching-queue';
 import { type Actor, bootApp, signIn, uniquePhone } from './support/actors';
 import { lockTable } from './support/gate';
 import { isolatedDatabase } from './support/isolated-database';
+import { offer } from './support/offers';
 import { type Staff, staffHelpers } from './support/staff';
 
 // Staff suspend, unsuspend and ban a driver (M7.A6a1). Driver states are seeded by SQL.
@@ -211,7 +215,7 @@ describe('conflicts', () => {
     expect(await audit(d)).toEqual([]);
   });
 
-  it('refuses to suspend or ban a driver holding an offer or on a trip: 409 DRIVER_BUSY, nothing written', async () => {
+  it('refuses to guess when reserved or on_trip has no backing row: 409 DRIVER_BUSY, nothing written', async () => {
     const d = await driver();
     const events = await listen(d);
     for (const step of ['suspend', 'ban'] as const) {
@@ -374,5 +378,286 @@ describe('race', () => {
       expect(driverResponse.status).toBe(HttpStatus.FORBIDDEN);
       expect(driverResponse.body).toMatchObject({ verification: 'suspended' });
     }
+  });
+});
+
+describe('busy driver intervention', () => {
+  const pickup = { lat: 13.36, lng: 103.86 };
+  async function busy(stage: 'reserved' | 'assigned' | 'arrived') {
+    const d = await driver();
+    const rider = await signIn(app);
+    const trip = { pickup, dropoff: { lat: pickup.lat + 0.03, lng: pickup.lng }, vehicleType: 'remork' };
+    const quote = (await http().post('/quotes').set(rider.auth).send(trip).expect(201)).body as Quote;
+    const ride = (await http().post('/rides').set(rider.auth).send({ quoteId: quote.id }).expect(201)).body as Ride;
+    const id = await offer(app, d, ride.id);
+    const accept = () => http().post(`/offers/${id}/accept`).set(d.auth);
+    const step = (action: string) => http().post(`/rides/${ride.id}/${action}`).set(d.auth);
+    if (stage !== 'reserved') await accept().expect(200);
+    if (stage === 'arrived') await step('arrive').expect(200);
+    const read = async () => (await http().get(`/rides/${ride.id}`).set(rider.auth).expect(200)).body as Ride;
+    const events = () => sql(
+      `SELECT seq, e.status, actor_id, staff_actor_id, cancel_reason FROM ride_events e JOIN rides r ON r.id = e.ride_id
+       WHERE ride_id = $1 AND actor = 'admin'`, [ride.id],
+    );
+    const offered = () => sql('SELECT driver_id, status FROM ride_offers WHERE ride_id = $1 ORDER BY created_at', [ride.id]);
+    return { d, rider, ride, id, accept, step, read, events, offered };
+  }
+
+  // Suspend delivery to inspect the committed rows, including their transaction and intended audience.
+  async function inspect(run: (kick: jest.SpyInstance, sync: jest.SpyInstance) => Promise<void>) {
+    const outbox = app.get(OutboxService);
+    await outbox.onModuleDestroy();
+    const kick = jest.spyOn(outbox, 'kick');
+    const sync = jest.spyOn(app.get(MatchingQueue), 'sync');
+    try {
+      await run(kick, sync);
+    } finally {
+      kick.mockRestore();
+      sync.mockRestore();
+      outbox.onModuleInit();
+    }
+  }
+  const announcements = (driverId: string) => sql<{ topic: string; recipients: string[]; payload: unknown }[]>(
+    `SELECT topic, recipients, payload FROM outbox_events o JOIN drivers d ON d.xmin = o.xmin
+     JOIN admin_audit_log a ON a.xmin = d.xmin AND a.target_id = d.user_id::text WHERE d.user_id = $1 ORDER BY topic`, [driverId],
+  );
+
+  it('cancels only the reservation, replays once and recovers a lost redispatch through the sweep', async () => {
+    const { d, ride, id, read, offered, events } = await busy('reserved');
+    const s = await staffFor('suspend');
+    const key = randomUUID();
+    const suspend = () => act(s, 'suspend', d.id, {}, key);
+    const pendingOffer = offerSchema.parse(((await http().get('/me/active-ride').set(d.auth).expect(200)).body as ActiveRides).offer);
+    await inspect(async (kick, sync) => {
+      sync.mockRejectedValueOnce(new Error('queue unavailable'));
+      await using gate = await lockTable(db(), 'admin_audit_log', 'EXCLUSIVE');
+      const pending = suspend().then((r) => r);
+      await gate.arrived(1);
+      expect(kick).not.toHaveBeenCalled();
+      expect(sync).not.toHaveBeenCalled();
+      await gate.release();
+      const res = await pending;
+      expect([res.status, res.body]).toEqual([200, { verification: 'suspended', availability: 'offline' }]);
+      const replay = await suspend();
+      expect([replay.status, replay.body]).toEqual([200, res.body]);
+      expect(kick).toHaveBeenCalledTimes(1);
+      expect(sync).toHaveBeenCalledTimes(1);
+      expect(sync).toHaveBeenCalledWith(ride.id);
+      const rows = await announcements(d.id);
+      expect(rows).toEqual([
+        { topic: DRIVER_UPDATED_EVENT, recipients: [d.id], payload: {} },
+        { topic: OFFER_UPDATED_EVENT, recipients: [d.id], payload: { ...pendingOffer, id, rideId: ride.id, status: 'cancelled' } },
+      ]);
+      expect(offerSchema.parse(rows[1].payload).fare).toEqual(ride.fare);
+    });
+    expect(await read()).toEqual(ride);
+    expect(await events()).toEqual([]);
+    expect(await audit(d.id)).toHaveLength(1);
+    expect(await offered()).toEqual([{ driver_id: d.id, status: 'cancelled' }]);
+    await http().get('/me/active-ride').set(d.auth).expect(200, { rider: null, driver: null, offer: null });
+    const next = await bareDriver('verified', 'available');
+    await sql(`INSERT INTO driver_locations (driver_id, position, recorded_at)
+               VALUES ($1, ST_SetSRID(ST_MakePoint($2, $3), 4326)::geography, now())`, [next, pickup.lng, pickup.lat]);
+    await app.get(MatchingService).sweep();
+    expect(await offered()).toEqual([{ driver_id: d.id, status: 'cancelled' }, { driver_id: next, status: 'pending' }]);
+  });
+
+  it.each(['assigned', 'arrived'] as const)('bans an %s driver with one attributed cancellation and no debit', async (stage) => {
+    const { d, rider, ride, read, events } = await busy(stage);
+    const s = await staffFor('ban');
+    const key = randomUUID();
+    const ban = () => act(s, 'ban', d.id, { reason: 'private note' }, key);
+    const version = stage === 'assigned' ? 3 : 4;
+    const cancelled = { ...ride, status: 'cancelled', version };
+    await inspect(async (kick, sync) => {
+      const res = await ban();
+      expect([res.status, res.body]).toEqual([200, { verification: 'banned', availability: 'offline' }]);
+      expect((await ban()).body).toEqual(res.body);
+      expect(kick).toHaveBeenCalledTimes(1);
+      expect(sync).not.toHaveBeenCalled();
+      expect(await announcements(d.id)).toEqual([
+        { topic: DRIVER_UPDATED_EVENT, recipients: [d.id], payload: {} },
+        { topic: RIDE_UPDATED_EVENT, recipients: [rider.id, d.id], payload: cancelled },
+      ]);
+    });
+    expect(await read()).toEqual(cancelled);
+    expect(await events()).toEqual([{ seq: version, status: 'cancelled', actor_id: null, staff_actor_id: s.id, cancel_reason: 'driver_restricted' }]);
+    expect(await audit(d.id)).toMatchObject([{ staffUserId: s.id, reason: 'private note', before: { availability: 'on_trip' }, after: { availability: 'offline' } }]);
+    expect(await sql('SELECT 1 FROM driver_ledger_entries WHERE ride_id = $1', [ride.id])).toEqual([]);
+    await http().get('/me/active-ride').set(rider.auth).expect(200, { rider: null, driver: null, offer: null });
+  });
+
+  it.each(['reserved', 'assigned'] as const)('rolls back all %s effects when audit fails', async (stage) => {
+    const { d, read, events, offered } = await busy(stage);
+    const s = await staffFor('ban');
+    const before = async () => [await state(d.id), await moves(d.id), await read(), await offered(), await audit(d.id)];
+    const initial = await before();
+    await inspect(async (kick, sync) => {
+      const append = jest.spyOn(app.get(AdminAuditRepository), 'append').mockRejectedValueOnce(new Error('audit unavailable'));
+      try {
+        expect((await act(s, 'ban', d.id, { reason: 'safety' })).status).toBe(500);
+      } finally {
+        append.mockRestore();
+      }
+      expect(kick).not.toHaveBeenCalled();
+      expect(sync).not.toHaveBeenCalled();
+      expect(await sql('SELECT 1 FROM outbox_events WHERE $1 = ANY(recipients)', [d.id])).toEqual([]);
+    });
+    expect(await before()).toEqual(initial);
+    expect(await events()).toEqual([]);
+  });
+
+  it('keeps a live reservation on denied or malformed intervention, including a forged participant reason', async () => {
+    const { d, rider, ride, offered, read } = await busy('reserved');
+    expect((await act(await staffFor('suspend'), 'ban', d.id, { reason: 'r' })).status).toBe(403);
+    expect((await act(await staffFor('ban'), 'ban', d.id, { reason: ' ' })).status).toBe(400);
+    await http().post(`/rides/${ride.id}/cancel`).set(rider.auth).send({ reason: 'driver_restricted' }).expect(400);
+    expect(await read()).toEqual(ride);
+    expect(await offered()).toEqual([{ driver_id: d.id, status: 'pending' }]);
+    expect(await audit(d.id)).toEqual([]);
+    expect(await state(d.id)).toEqual({ verification: 'verified', availability: 'reserved' });
+  });
+
+  it.each(['reserved', 'assigned'] as const)('fails closed if %s work survives a stale availability change', async (stage) => {
+    const { d, read, offered } = await busy(stage);
+    const original = await read();
+    const offers = await offered();
+    await setState(d.id, 'verified', 'available');
+    const res = await act(await staffFor('suspend'), 'suspend', d.id);
+    expect([res.status, res.body]).toEqual([409, conflict('DRIVER_BUSY', { verification: 'verified', availability: 'available' })]);
+    expect(await read()).toEqual(original);
+    expect(await offered()).toEqual(offers);
+    expect(await audit(d.id)).toEqual([]);
+    expect(await state(d.id)).toEqual({ verification: 'verified', availability: 'available' });
+  });
+
+  it('guards the assigned driver and pre-start status in the ride write itself', async () => {
+    const { d, ride, read, step, events } = await busy('arrived');
+    const s = await staffFor('ban');
+    const cancel = (target: string) => db().transaction((m) => app.get(RidesService).cancelForRestriction(m, ride.id, target, s.id));
+    expect(await cancel(await bareDriver())).toBe(false);
+    await step('start').expect(200);
+    expect(await cancel(d.id)).toBe(false);
+    expect(await read()).toEqual({ ...ride, status: 'in_progress', version: 4 });
+    expect(await events()).toEqual([]);
+  });
+
+  it('keeps a replacement offer when the original reservation changes under the ride lock', async () => {
+    const { d, id, ride, offered } = await busy('reserved');
+    const next = await bareDriver('verified', 'reserved');
+    const s = await staffFor('suspend');
+    await using gate = await lockTable(db(), 'rides', 'ACCESS SHARE');
+    await gate.manager.query('SELECT id FROM rides WHERE id = $1 FOR UPDATE', [ride.id]);
+    const pending = act(s, 'suspend', d.id).then((r) => r);
+    await gate.arrived(1);
+    // Simulate redispatch with the original driver's availability still stale.
+    await gate.manager.query(`UPDATE ride_offers SET status = 'expired', responded_at = now() WHERE id = $1`, [id]);
+    await gate.manager.query(
+      `INSERT INTO ride_offers (ride_id, driver_id, distance_m, expires_at) VALUES ($1, $2, 0, now() + interval '15 seconds')`,
+      [ride.id, next],
+    );
+    await gate.release();
+    const res = await pending;
+    expect([res.status, res.body]).toEqual([409, conflict('DRIVER_BUSY', { verification: 'verified', availability: 'reserved' })]);
+    expect(await offered()).toEqual([{ driver_id: d.id, status: 'expired' }, { driver_id: next, status: 'pending' }]);
+    expect(await audit(d.id)).toEqual([]);
+  });
+
+  it('does not dispatch a terminal ride when withdrawing an overdue reservation', async () => {
+    const { d, rider, id, ride, offered } = await busy('reserved');
+    await sql(`UPDATE ride_offers SET expires_at = now() - interval '1 second' WHERE id = $1`, [id]);
+    await http().post(`/rides/${ride.id}/cancel`).set(rider.auth).send({ reason: 'other' }).expect(200);
+    const s = await staffFor('ban');
+    await inspect(async (kick, sync) => {
+      expect((await act(s, 'ban', d.id, { reason: 'safety' })).status).toBe(200);
+      expect(await offered()).toEqual([{ driver_id: d.id, status: 'cancelled' }]);
+      expect(kick).toHaveBeenCalledTimes(1);
+      expect(sync).not.toHaveBeenCalled();
+    });
+  });
+
+  // Hold the first writer after its row update. The second must wait at the ride, even when the
+  // first has not committed the change from pending to assigned yet.
+  beforeAll(async () => {
+    await Promise.all(Array.from({ length: 6 }, () => sql('SELECT 1')));
+    await sql(`CREATE FUNCTION gate_start() RETURNS trigger LANGUAGE plpgsql AS $$
+      BEGIN PERFORM pg_advisory_xact_lock(7102); RETURN NEW; END $$;
+      CREATE TRIGGER gate_start AFTER UPDATE ON rides FOR EACH ROW WHEN (NEW.status = 'in_progress') EXECUTE FUNCTION gate_start()`);
+  });
+
+  it.each([true, false])('serializes suspend against accept (staff first = %s)', async (staffFirst) => {
+    const { d, ride, accept, read, offered, events } = await busy('reserved');
+    const s = await staffFor('suspend');
+    const suspend = () => act(s, 'suspend', d.id);
+    await using gate = await lockTable(db(), staffFirst ? 'admin_audit_log' : 'driver_availability_events', 'EXCLUSIVE');
+    const first = (staffFirst ? suspend() : accept()).then((r) => r);
+    await gate.arrived(1);
+    const second = (staffFirst ? accept() : suspend()).then((r) => r);
+    await gate.arrived(2);
+    await gate.release();
+    const results = await Promise.all([first, second]);
+    const [admin, driverResponse] = staffFirst ? results : results.reverse();
+    expect(admin.status).toBe(200);
+    expect(driverResponse.status).toBe(staffFirst ? 409 : 200);
+    if (staffFirst) expect(driverResponse.body).toMatchObject({ code: 'INVALID_TRANSITION', offer: { status: 'cancelled' } });
+    expect(await state(d.id)).toEqual({ verification: 'suspended', availability: 'offline' });
+    expect(await audit(d.id)).toHaveLength(1);
+    expect(await offered()).toEqual([{ driver_id: d.id, status: staffFirst ? 'cancelled' : 'accepted' }]);
+    expect(await read()).toEqual(staffFirst ? ride : { ...ride, status: 'cancelled', version: 3 });
+    expect(await events()).toEqual(staffFirst ? [] : [{ seq: 3, status: 'cancelled', actor_id: null, staff_actor_id: s.id, cancel_reason: 'driver_restricted' }]);
+  });
+
+  it.each([true, false])('serializes ban against start (staff first = %s)', async (staffFirst) => {
+    const { d, rider, ride, step, read, events } = await busy('arrived');
+    const s = await staffFor('ban');
+    const ban = () => act(s, 'ban', d.id, { reason: 'safety' });
+    await using gate = await lockTable(db(), 'admin_audit_log', 'EXCLUSIVE');
+    await gate.manager.query('SELECT pg_advisory_xact_lock(7102)');
+    const first = (staffFirst ? ban() : step('start')).then((r) => r);
+    await gate.arrived(1);
+    const second = (staffFirst ? step('start') : ban()).then((r) => r);
+    await gate.arrived(2);
+    await gate.release();
+    const [winner, loser] = await Promise.all([first, second]);
+    expect([winner.status, loser.status]).toEqual([200, 409]);
+    const current = { ...ride, status: staffFirst ? 'cancelled' : 'in_progress', version: 4 };
+    expect(await read()).toEqual(current);
+    if (staffFirst) {
+      expect(loser.body).toMatchObject({ code: 'INVALID_TRANSITION', ride: current });
+      expect(await state(d.id)).toEqual({ verification: 'banned', availability: 'offline' });
+      expect(await events()).toMatchObject([{ seq: 4, staff_actor_id: s.id }]);
+      expect(await audit(d.id)).toHaveLength(1);
+    } else {
+      const unchanged = { verification: 'verified', availability: 'on_trip' };
+      expect(loser.body).toEqual(conflict('DRIVER_IN_PROGRESS', unchanged));
+      expect(await state(d.id)).toEqual(unchanged);
+      expect(await events()).toEqual([]);
+      expect(await audit(d.id)).toEqual([]);
+      await http().post(`/rides/${ride.id}/cancel`).set(rider.auth).send({ reason: 'other' }).expect(409);
+      await step('complete').expect(200);
+      expect((await ban()).status).toBe(200);
+    }
+  });
+
+  it.each(['decline', 'expiry'])('serializes %s before a restriction without an offer/driver lock cycle', async (action) => {
+    const { d, id, offered, ride, read } = await busy('reserved');
+    const s = await staffFor('ban');
+    if (action === 'expiry') await sql(`UPDATE ride_offers SET expires_at = now() - interval '1 second' WHERE id = $1`, [id]);
+    await using gate = await lockTable(db(), 'driver_availability_events', 'EXCLUSIVE');
+    const release = action === 'expiry'
+      ? app.get(MatchingService).expire(id)
+      : http().post(`/offers/${id}/decline`).set(d.auth).expect(200).then((r) => r);
+    await gate.arrived(1);
+    const ban = act(s, 'ban', d.id, { reason: 'safety' }).then((r) => r);
+    await gate.arrived(2);
+    const blocked = await sql(`SELECT 1 FROM pg_stat_activity a JOIN pg_stat_activity b ON b.pid = ANY(pg_blocking_pids(a.pid))
+      WHERE a.datname = current_database() AND a.wait_event_type = 'Lock' AND b.wait_event_type = 'Lock'`);
+    await gate.release();
+    const [, res] = await Promise.all([release, ban]);
+    expect(blocked).toHaveLength(1);
+    expect(res.status).toBe(200);
+    expect(await state(d.id)).toEqual({ verification: 'banned', availability: 'offline' });
+    expect(await offered()).toEqual([{ driver_id: d.id, status: action === 'expiry' ? 'expired' : 'declined' }]);
+    expect(await read()).toEqual(ride);
   });
 });
