@@ -26,13 +26,15 @@ const runtime = globalThis as typeof globalThis & { __DEV__: boolean };
 
 afterEach(() => jest.restoreAllMocks());
 
-function renderRiderTabs(debug: ReactNode = null) {
+function renderRiderTabs(
+  debug: ReactNode = null,
+  roles: ('rider' | 'driver')[] = ['rider'],
+  earnings = jest.fn(async () => ({ buckets: [] })),
+) {
   const session = createSessionStore();
   const appConfig = createAppConfigStore();
   const notification = createStore<NotificationTarget | null>()(() => null);
-  session
-    .getState()
-    .signedIn({ id: 'u-1', phone: '+85512345678', roles: ['rider'] });
+  session.getState().signedIn({ id: 'u-1', phone: '+85512345678', roles });
   appConfig.getState().setGate({ status: 'ok' });
   return render(
     <RootNavigator
@@ -54,7 +56,7 @@ function renderRiderTabs(debug: ReactNode = null) {
           requestOtp: jest.fn(),
           quote: jest.fn(),
           rideHistory: jest.fn(async () => ({ items: [], nextCursor: null })),
-          earnings: jest.fn(async () => ({ buckets: [] })),
+          earnings,
           receipt: jest.fn(),
           rate: jest.fn(),
         },
@@ -149,4 +151,34 @@ test('opens Activity when the native tabs host reports its selection', async () 
   expect(screen.getByRole('header', { name: 'Activity' })).toBeOnTheScreen();
   expect(screen.getByText('No rides yet')).toBeOnTheScreen();
   expect(screen.queryByRole('header', { name: 'Rider home' })).toBeNull();
+});
+
+test('opens driver Earnings when the native tabs host reports its selection', async () => {
+  const earnings = jest.fn(async () => ({ buckets: [] }));
+  await renderRiderTabs(null, ['driver'], earnings);
+
+  const [host] = screen.container.queryAll(
+    node => node.type === 'RNSTabsHostIOS',
+  );
+  const tabs = screen.container.queryAll(
+    node => node.type === 'RNSTabsScreenIOS',
+  );
+  expect(tabs.map(tab => tab.props.title)).toEqual([
+    'Home',
+    'Earnings',
+    'Account',
+  ]);
+
+  await fireEvent(host, 'tabSelected', {
+    nativeEvent: {
+      selectedScreenKey: tabs[1].props.screenKey,
+      provenance: 1,
+      actionOrigin: 'user',
+      isRepeated: false,
+      hasTriggeredSpecialEffect: false,
+    } satisfies TabSelectedEvent,
+  });
+
+  expect(earnings).toHaveBeenCalledWith(expect.objectContaining({ by: 'day' }));
+  expect(screen.getByRole('button', { name: 'Your trips' })).toBeOnTheScreen();
 });
