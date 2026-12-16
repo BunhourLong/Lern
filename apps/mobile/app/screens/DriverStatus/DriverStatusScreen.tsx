@@ -14,7 +14,7 @@ import { frameMapRegion } from '../../components/map-region';
 import { Button } from '../../components/Button';
 import { Text } from '../../components/Text';
 import { useT, type StringKey } from '../../i18n';
-import { formatFare } from '../../utils/fare';
+import { formatFare } from '../../utils/trip-format';
 import RouteMessageScreen from '../RouteMessage/RouteMessageScreen';
 import { DriverRideCard } from './components/DriverRideCard';
 import {

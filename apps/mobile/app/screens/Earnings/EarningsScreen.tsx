@@ -27,7 +27,7 @@ import { Screen } from '../../components/Screen';
 import { Text } from '../../components/Text';
 import { useInteraction } from '../../hooks/use-interaction';
 import { useT } from '../../i18n';
-import { formatFare } from '../../utils/fare';
+import { formatFare } from '../../utils/trip-format';
 import { formatDayMonth } from '../../utils/phnom-penh-date-time';
 
 const periods = ['day', 'week'] as const;

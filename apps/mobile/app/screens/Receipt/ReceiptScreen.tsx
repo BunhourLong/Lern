@@ -7,7 +7,7 @@ import { ListRow } from '../../components/ListRow';
 import { Screen } from '../../components/Screen';
 import { Text } from '../../components/Text';
 import { useT } from '../../i18n';
-import { formatFare } from '../../utils/fare';
+import { formatFare } from '../../utils/trip-format';
 import { formatPhnomPenhDateTime } from '../../utils/phnom-penh-date-time';
 import { approxUsd } from '../../utils/usd';
 import { ReceiptRating } from './components/ReceiptRating';

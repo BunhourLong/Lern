@@ -14,7 +14,7 @@ import { Screen } from '../../components/Screen';
 import { Text } from '../../components/Text';
 import { useInteraction } from '../../hooks/use-interaction';
 import { useT } from '../../i18n';
-import { formatFare } from '../../utils/fare';
+import { formatFare } from '../../utils/trip-format';
 import { formatPhnomPenhDateTime } from '../../utils/phnom-penh-date-time';
 
 export type PageError = 'offline' | 'error';

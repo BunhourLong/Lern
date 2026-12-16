@@ -1,5 +1,5 @@
 import { translate } from '../i18n';
-import { formatFare } from './fare';
+import { formatFare } from './trip-format';
 
 const t = translate.bind(undefined, 'en');
 
