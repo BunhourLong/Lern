@@ -1,6 +1,11 @@
 import { Logger } from '@nestjs/common';
+import { generateKeyPairSync, randomUUID } from 'node:crypto';
+import { rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { deleteApp, getApps } from 'firebase-admin/app';
 import type { Messaging } from 'firebase-admin/messaging';
-import { FcmPushProvider } from './fcm-push.provider';
+import { FcmPushProvider, fcmMessaging } from './fcm-push.provider';
 import type { PushMessage } from './domain/push-message';
 
 const message: PushMessage = {
@@ -81,4 +86,37 @@ it('asks for a retry when the whole call fails', async () => {
   const sendEach = jest.fn().mockRejectedValue(new Error('network'));
   const push = new FcmPushProvider({ sendEach } as unknown as Messaging);
   await expect(push.send(['t1'], message, { nowMs: 0, ttlMs: 1000 })).resolves.toEqual({ invalid: [], retry: true });
+});
+
+// The real firebase-admin modules, not the fake above: a dependency bump that breaks loading or cert() fails here.
+// The key is generated per run and the file is never sent anywhere; initializeApp makes no network call.
+describe('fcmMessaging', () => {
+  afterEach(() => Promise.all(getApps().map(deleteApp)));
+
+  it('builds a Messaging client from a service-account file', () => {
+    const { privateKey } = generateKeyPairSync('rsa', { modulusLength: 2048 });
+    const path = join(tmpdir(), `fcm-sa-${randomUUID()}.json`);
+    try {
+      writeFileSync(
+        path,
+        JSON.stringify({
+          type: 'service_account',
+          project_id: 'lern-test',
+          client_email: 'push@lern-test.iam.gserviceaccount.com',
+          private_key: privateKey.export({ type: 'pkcs8', format: 'pem' }),
+        }),
+      );
+      const messaging = fcmMessaging(path);
+      expect(typeof messaging.sendEach).toBe('function');
+      expect(getApps()).toEqual([messaging.app]);
+      expect(new FcmPushProvider(messaging)).toBeInstanceOf(FcmPushProvider);
+    } finally {
+      rmSync(path, { force: true });
+    }
+  });
+
+  it('throws at boot on a missing key file', () => {
+    expect(() => fcmMessaging(join(tmpdir(), `missing-${randomUUID()}.json`))).toThrow(Error);
+    expect(getApps()).toHaveLength(0);
+  });
 });
