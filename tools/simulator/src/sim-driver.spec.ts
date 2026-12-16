@@ -190,21 +190,25 @@ describe('SimDriver location jitter', () => {
   };
 
   it('counts a point whose ack returns after a newer point’s (discarded as older)', async () => {
+    jest.useFakeTimers();
     const delay = jest.spyOn(global.Math, 'random').mockReturnValueOnce(0.8).mockReturnValueOnce(0.1).mockReturnValue(0.999999);
     const emits: EmitCall[] = [];
-    const { driver } = jitterBuild(
-      (payload) => {
-        emits.push(payload);
-        return Promise.resolve({ dropped: 0 });
-      },
-      { jitterMs: 100, tickMs: 20 },
-    );
     try {
-      await until(() => driver.discarded >= 1);
+      const { driver } = jitterBuild(
+        (payload) => {
+          emits.push(payload);
+          return Promise.resolve({ dropped: 0 });
+        },
+        { jitterMs: 100, tickMs: 20 },
+      );
+      // fake clock: tick 2 lands at 20 ms and its 10 ms hold ends at 30 ms, before point 1's 80 ms hold ends
+      await jest.advanceTimersByTimeAsync(100);
+      expect(driver.discarded).toBe(1);
       // the first point went out 80 ms late: its recordedAt was fixed at tick 1, before tick 2's send
       expect(Date.parse(emits[1].recordedAt)).toBeLessThan(Date.parse(emits[0].recordedAt));
     } finally {
       delay.mockRestore();
+      jest.useRealTimers();
     }
   });
 

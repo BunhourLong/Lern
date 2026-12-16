@@ -4,6 +4,7 @@ import {
   type ActiveRides,
   availabilitySchema,
   driverProfileSchema,
+  driverVerificationAttemptSchema,
   IDEMPOTENCY_KEY_HEADER,
   meSchema,
   type Point,
@@ -27,7 +28,7 @@ export class ApiClient {
       phone,
       code: '000000',
     }).catch((err: Error) => {
-      throw new Error(`${err.message} (is the API running with OTP_PROVIDER=dev?)`);
+      throw new Error(`${err.message} (is the API running with NODE_ENV=development OTP_PROVIDER=dev?)`);
     });
     const { id } = await this.send('GET', '/me', meSchema, accessToken);
     return { userId: id, token: accessToken };
@@ -35,6 +36,12 @@ export class ApiClient {
 
   async applyDriver(token: string): Promise<void> {
     await this.send('POST', '/drivers/me', driverProfileSchema, token, { vehicleType: 'remork', plate: 'SIM 1A-0000' });
+  }
+
+  // Needs a driver token. Only the dev KYC provider approves on start; manual review would leave the driver unable to go online
+  async verifyDriver(token: string): Promise<void> {
+    const { status } = await this.send('POST', '/drivers/me/verification', driverVerificationAttemptSchema, token, {});
+    if (status !== 'approved') throw new Error(`driver verification is ${status}: start the API with NODE_ENV=development KYC_PROVIDER=dev`);
   }
 
   activeRides(token: string): Promise<ActiveRides> {

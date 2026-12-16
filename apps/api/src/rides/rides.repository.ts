@@ -1,5 +1,6 @@
 import {
   type CancelReason,
+  type DRIVER_RESTRICTED_REASON,
   type CreateRating,
   type Money,
   type Point,
@@ -34,6 +35,7 @@ const OUTBOX = `outbox AS (
 const MAY_MOVE = {
   rider: 'rider_id = $1',
   driver: 'driver_id = $1',
+  admin: 'driver_id = $1', // $1 is the restricted driver, $7 the authenticated staff member
   system: '$1::uuid IS NULL',
   // Only through an accepted offer (matching), which already checked the driver
   accept: 'driver_id IS NULL',
@@ -60,8 +62,8 @@ export class RidesRepository {
   constructor(private readonly db: DataSource) {}
 
   // Throws a unique violation if the quote is already booked or the rider already has an active ride
-  async insert(riderId: string, ride: NewRide): Promise<Ride> {
-    const [row] = await this.db.query<Ride[]>(
+  async insert(m: EntityManager, riderId: string, ride: NewRide): Promise<Ride> {
+    const [row] = await m.query<Ride[]>(
       `WITH ride AS (
          INSERT INTO rides (rider_id, quote_id, vehicle_type, pickup, dropoff, fare_minor, currency, commission_bp, commission_minor)
          VALUES ($1, $2, $3, ST_SetSRID(ST_MakePoint($4, $5), 4326), ST_SetSRID(ST_MakePoint($6, $7), 4326), $8, $9, $10, $11)
@@ -99,8 +101,9 @@ export class RidesRepository {
     actor: RideActor,
     action: RideAction,
     t: { from: readonly RideStatus[]; to: RideStatus },
-    cancelReason?: CancelReason,
-    m: EntityManager = this.db.manager,
+    cancelReason: CancelReason | typeof DRIVER_RESTRICTED_REASON | undefined,
+    m: EntityManager,
+    staffId?: string,
   ): Promise<MovedRide | undefined> {
     const accept = action === 'accept';
     const [row] = await m.query<MovedRide[]>(
@@ -109,13 +112,14 @@ export class RidesRepository {
          WHERE id = $2 AND status = ANY($3) AND ${MAY_MOVE[accept ? 'accept' : actor]}
          RETURNING *
        ), event AS (
-         INSERT INTO ride_events (ride_id, seq, status, actor, actor_id) SELECT id, version, status, $5, $1 FROM ride
+         INSERT INTO ride_events (ride_id, seq, status, actor, actor_id, staff_actor_id)
+         SELECT id, version, status, $5, CASE WHEN $5 = 'admin' THEN NULL ELSE $1::uuid END, $7 FROM ride
        ), ledger AS (
          INSERT INTO driver_ledger_entries (driver_id, ride_id, kind, amount_minor, currency)
          SELECT driver_id, id, 'commission', -commission_minor, currency FROM ride WHERE status = 'completed'
        ), ${OUTBOX}
        SELECT ${RIDE}, driver_id AS "driverId" FROM ride`,
-      [userId, rideId, t.from, t.to, actor, cancelReason ?? null],
+      [userId, rideId, t.from, t.to, actor, cancelReason ?? null, staffId ?? null],
     );
     return row;
   }
@@ -131,8 +135,8 @@ export class RidesRepository {
 
   // One statement, matching nothing unless the caller is the ride's rider or driver, it completed within 7 days (by the
   // completed event's time, on the DB clock) and this side hasn't rated it yet. The rated side is the other participant.
-  async insertRating(userId: string, rideId: string, body: CreateRating): Promise<Rating | undefined> {
-    const [row] = await this.db.query<Rating[]>(
+  async insertRating(m: EntityManager, userId: string, rideId: string, body: CreateRating): Promise<Rating | undefined> {
+    const [row] = await m.query<Rating[]>(
       `INSERT INTO ratings (ride_id, from_user, to_user, stars, comment)
        SELECT r.id, $2, CASE WHEN r.rider_id = $2 THEN r.driver_id ELSE r.rider_id END, $3, $4
        FROM rides r

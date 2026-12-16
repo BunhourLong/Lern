@@ -1,6 +1,13 @@
 import { appVersionSchema, storeUrlSchema } from '@lern/contracts';
 import { z } from 'zod';
 
+const isLocal = (mode: string | undefined) => mode === 'development' || mode === 'test';
+
+// Check the runtime too, even when an adapter is constructed without parseEnv.
+export function requireLocalProvider(): void {
+  if (!isLocal(process.env.NODE_ENV)) throw new Error('Dev providers require NODE_ENV=development or test, never production');
+}
+
 const Env = z.object({
   DATABASE_URL: z.url({ protocol: /^postgres(ql)?$/ }),
   REDIS_URL: z.url({ protocol: /^rediss?$/ }),
@@ -14,6 +21,8 @@ const Env = z.object({
   // No default: a deploy that forgets it would silently send no pushes
   PUSH_PROVIDER: z.enum(['dev', 'fcm']),
   FIREBASE_SERVICE_ACCOUNT_PATH: z.string().min(1).optional(),
+  // No default: dev approves every driver verification on start, so each deploy must choose it
+  KYC_PROVIDER: z.enum(['manual', 'dev']),
   // HS256 key: at least 256 bits; generate with `openssl rand -base64 48`
   JWT_SECRET: z.string().min(32),
   // Matching (PLAN.md §2.4)
@@ -90,15 +99,22 @@ const Env = z.object({
 }).refine((env) => env.APP_STORE_URL_ANDROID === undefined || env.APP_MIN_VERSION_ANDROID !== undefined, {
   message: 'Required with its store URL',
   path: ['APP_MIN_VERSION_ANDROID'],
+}).superRefine((env, ctx) => {
+  if (isLocal(env.NODE_ENV)) return;
+  for (const key of ['OTP_PROVIDER', 'PUSH_PROVIDER', 'KYC_PROVIDER', 'STAFF_MFA_PROVIDER'] as const) {
+    if (env[key] === 'dev') {
+      ctx.addIssue({ code: 'custom', path: [key], message: 'dev requires NODE_ENV=development or test, not allowed in production' });
+    }
+  }
+  if (!env.ADMIN_COOKIE_SECURE) {
+    ctx.addIssue({ code: 'custom', path: ['ADMIN_COOKIE_SECURE'], message: 'Must be true outside development and test' });
+  }
+  if (env.ADMIN_ENABLED && env.STAFF_MFA_PROVIDER === 'duo' && !env.DUO_REDIRECT_URL?.startsWith('https://')) {
+    ctx.addIssue({ code: 'custom', path: ['DUO_REDIRECT_URL'], message: 'Must be https outside development and test' });
+  }
 }).refine((env) => !env.ADMIN_ENABLED || env.STAFF_MFA_PROVIDER !== undefined, {
   message: 'Required when ADMIN_ENABLED is true',
   path: ['STAFF_MFA_PROVIDER'],
-}).refine((env) => !env.ADMIN_ENABLED || env.NODE_ENV !== 'production' || env.STAFF_MFA_PROVIDER !== 'dev', {
-  message: 'dev skips the second factor: not allowed in production',
-  path: ['STAFF_MFA_PROVIDER'],
-}).refine((env) => !env.ADMIN_ENABLED || env.NODE_ENV !== 'production' || env.ADMIN_COOKIE_SECURE, {
-  message: 'Must be true in production',
-  path: ['ADMIN_COOKIE_SECURE'],
 }).refine((env) => !(env.ADMIN_ENABLED && env.STAFF_MFA_PROVIDER === 'duo') || env.DUO_CLIENT_ID, {
   message: 'Required when STAFF_MFA_PROVIDER is duo',
   path: ['DUO_CLIENT_ID'],
@@ -111,12 +127,7 @@ const Env = z.object({
 }).refine((env) => !(env.ADMIN_ENABLED && env.STAFF_MFA_PROVIDER === 'duo') || env.DUO_REDIRECT_URL, {
   message: 'Required when STAFF_MFA_PROVIDER is duo',
   path: ['DUO_REDIRECT_URL'],
-}).refine(
-  (env) =>
-    !(env.ADMIN_ENABLED && env.STAFF_MFA_PROVIDER === 'duo' && env.NODE_ENV === 'production') ||
-    env.DUO_REDIRECT_URL?.startsWith('https://'),
-  { message: 'Must be https in production', path: ['DUO_REDIRECT_URL'] },
-);
+});
 
 export type Config = z.infer<typeof Env>;
 

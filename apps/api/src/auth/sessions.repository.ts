@@ -1,5 +1,6 @@
 import { Injectable } from '@nestjs/common';
 import type { EntityManager } from 'typeorm';
+import { DISCONNECT_SESSIONS } from './session-room';
 
 // Postgres UPDATE through TypeORM's query() resolves to [rows, rowCount]
 type Updated<T> = [T[], number];
@@ -53,6 +54,33 @@ export class SessionsRepository {
     // hashtextextended maps the UUID to a bigint key; a collision with another family only adds
     // spurious serialization, which is harmless
     await tx.query(`SELECT pg_advisory_xact_lock(hashtextextended($1::text, 0))`, [familyId]);
+  }
+
+  // New families are excluded by the user lock. Include recently closed families in the disconnect:
+  // a socket can outlive ordinary logout by the remaining lifetime of its access token.
+  async revokeAll(tx: EntityManager, userId: string): Promise<number> {
+    const families = await tx.query<{ id: string; live: boolean }[]>(
+      `SELECT family_id AS id, bool_or(revoked_at IS NULL) AS live
+       FROM refresh_tokens WHERE user_id = $1 AND (revoked_at IS NULL OR revoked_at >= now() - interval '15 minutes')
+       GROUP BY family_id ORDER BY family_id`,
+      [userId],
+    );
+    for (const family of families) {
+      if (family.live) await this.lockFamily(tx, family.id);
+    }
+    // A fresh statement sees the successor of any rotation we waited behind. Even zero sessions
+    // can have connected sockets. The room list is frozen here so delayed delivery spares later logins.
+    const [row] = await tx.query<{ sessions: number }[]>(
+      `WITH revoked AS (
+         UPDATE refresh_tokens SET revoked_at = now()
+         WHERE user_id = $1 AND revoked_at IS NULL RETURNING family_id, expires_at
+       ), queued AS (
+         INSERT INTO outbox_events (topic, recipients, payload) VALUES ($2, ARRAY[$1]::uuid[], to_jsonb($3::uuid[]))
+       )
+       SELECT count(DISTINCT family_id)::int AS sessions FROM revoked WHERE expires_at > now()`,
+      [userId, DISCONNECT_SESSIONS, families.map((f) => f.id)],
+    );
+    return row.sessions;
   }
 
   // Logout: kill every live token in the family. The caller has proven possession of a token of

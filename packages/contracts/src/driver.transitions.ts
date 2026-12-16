@@ -11,6 +11,7 @@ const DRIVER_TRANSITIONS: Record<DriverAvailabilityAction, { from: DriverAvailab
   finish: { from: 'on_trip', to: 'available' },
   debt_stop: { from: 'on_trip', to: 'offline' },
   time_out: { from: 'available', to: 'offline' },
+  admin_stop: { from: 'available', to: 'offline' },
 };
 
 export function driverTransition(action: DriverAvailabilityAction): { from: DriverAvailability; to: DriverAvailability } {

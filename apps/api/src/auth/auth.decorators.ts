@@ -2,7 +2,7 @@ import type { Role } from '@lern/contracts';
 import { createParamDecorator, type ExecutionContext, SetMetadata } from '@nestjs/common';
 
 export type AuthUser = { id: string; roles: Role[] };
-export type AccessClaims = { sub: string; roles: Role[] };
+export type AccessClaims = { sub: string; roles: Role[]; sid?: string };
 
 export const IS_PUBLIC = 'auth:public';
 export const ROLES = 'auth:roles';

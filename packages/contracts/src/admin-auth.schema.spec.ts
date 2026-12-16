@@ -1,4 +1,4 @@
-import { staffEmailSchema, staffLoginResponseSchema, staffLoginSchema, staffMfaCallbackSchema } from './admin-auth.schema';
+import { staffEmailSchema, staffLoginResponseSchema, staffLoginSchema, staffMeResponseSchema, staffMfaCallbackSchema, staffPasswordSchema } from './admin-auth.schema';
 import { roleSchema } from './user.schema';
 
 it('trims and lowercases a staff email', () => {
@@ -20,11 +20,35 @@ it('takes a password of 1–128 characters without a NUL byte', () => {
   expect(login('pass\u0000word')).toBe(false);
 });
 
+it('sets a new password of 12–128 characters without a NUL byte', () => {
+  expect(staffPasswordSchema.safeParse('x'.repeat(12)).success).toBe(true);
+  expect(staffPasswordSchema.safeParse('x'.repeat(128)).success).toBe(true);
+  expect(staffPasswordSchema.safeParse('x'.repeat(11)).error?.issues[0].message).toBe('Password must be at least 12 characters');
+  expect(staffPasswordSchema.safeParse('x'.repeat(129)).error?.issues[0].message).toBe('Password must be at most 128 characters');
+  expect(staffPasswordSchema.safeParse('long enough\u0000pass').error?.issues[0].message).toBe('Password must not contain a NUL byte');
+});
+
 it('answers a login with either a session or an MFA redirect, never both shapes mixed', () => {
-  const staff = { id: '6f1c2a5e-8d1b-4c1e-9a43-2b1f7c9d0e11', email: 'ops@lern.example', displayName: 'Ops', isSuperAdmin: true };
+  const staff = { id: '6f1c2a5e-8d1b-4c1e-9a43-2b1f7c9d0e11', email: 'ops@lern.example', displayName: 'Ops', isSuperAdmin: true, permissions: ['users.view'] };
   expect(staffLoginResponseSchema.safeParse({ status: 'authenticated', staff, csrfToken: 'c' }).success).toBe(true);
   expect(staffLoginResponseSchema.safeParse({ status: 'mfa_required', redirectUrl: 'https://duo.example/auth' }).success).toBe(true);
   expect(staffLoginResponseSchema.safeParse({ status: 'authenticated', redirectUrl: 'https://duo.example/auth' }).success).toBe(false);
+});
+
+it('preserves the permissions on authenticated login and session responses', () => {
+  const staff = {
+    id: '6f1c2a5e-8d1b-4c1e-9a43-2b1f7c9d0e11', email: 'ops@lern.example', displayName: 'Ops', isSuperAdmin: false,
+    permissions: ['users.view'],
+  };
+  const session = { staff, csrfToken: 'c' };
+  const login = { status: 'authenticated', ...session };
+  expect(staffLoginResponseSchema.parse(login)).toEqual(login);
+  expect(staffMeResponseSchema.parse(session)).toEqual(session);
+});
+
+it.each([[undefined], [['unknown.permission']]])('rejects missing or invalid session permissions (%j)', (permissions) => {
+  const staff = { id: '6f1c2a5e-8d1b-4c1e-9a43-2b1f7c9d0e11', email: 'ops@lern.example', displayName: 'Ops', isSuperAdmin: false, permissions };
+  expect(staffMeResponseSchema.safeParse({ staff, csrfToken: 'c' }).success).toBe(false);
 });
 
 it('has no admin role for app users: staff are a separate identity', () => {

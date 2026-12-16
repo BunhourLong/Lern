@@ -1,0 +1,53 @@
+import type { RouteObject } from 'react-router';
+import { AuditLogPage } from './audit/AuditLogPage';
+import { LoginPage } from './auth/LoginPage';
+import { MfaCallbackPage } from './auth/MfaCallbackPage';
+import { RequirePermission, RequireSession } from './auth/session';
+import { HomePage } from './home/HomePage';
+import { AcceptInvitePage } from './invites/AcceptInvitePage';
+import { InvitesPage } from './invites/InvitesPage';
+import { AppLayout } from './layout/AppLayout';
+import { NotFoundPage } from './layout/NotFoundPage';
+import { rolesReadPermissions } from './roles/api';
+import { RoleDetailPage } from './roles/RoleDetailPage';
+import { RolesListPage } from './roles/RolesListPage';
+import { StaffDetailPage } from './staff/StaffDetailPage';
+import { StaffListPage } from './staff/StaffListPage';
+
+export const routes: RouteObject[] = [
+  { path: '/login', element: <LoginPage /> },
+  { path: '/mfa/callback', element: <MfaCallbackPage /> },
+  { path: '/invite', element: <AcceptInvitePage /> },
+  {
+    element: <RequireSession />,
+    children: [{
+      element: <AppLayout />,
+      children: [
+        { index: true, element: <HomePage /> },
+        {
+          element: <RequirePermission permission="staff.view" />,
+          children: [
+            { path: '/staff', element: <StaffListPage /> },
+            { path: '/staff/:id', element: <StaffDetailPage /> },
+          ],
+        },
+        {
+          element: <RequirePermission permission={['staff.invite', 'staff.view']} />,
+          children: [{ path: '/invites', element: <InvitesPage /> }],
+        },
+        {
+          element: <RequirePermission permission={rolesReadPermissions} />,
+          children: [
+            { path: '/roles', element: <RolesListPage /> },
+            { path: '/roles/:id', element: <RoleDetailPage /> },
+          ],
+        },
+        {
+          element: <RequirePermission permission="audit.view" />,
+          children: [{ path: '/audit', element: <AuditLogPage /> }],
+        },
+        { path: '*', element: <NotFoundPage /> },
+      ],
+    }],
+  },
+];

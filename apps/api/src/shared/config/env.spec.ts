@@ -1,12 +1,43 @@
 import { parseEnv } from './env';
 
 const valid = {
+  NODE_ENV: 'test',
   DATABASE_URL: 'postgres://lern:lern@127.0.0.1:5432/lern',
   REDIS_URL: 'redis://127.0.0.1:6379',
   OTP_PROVIDER: 'dev',
   PUSH_PROVIDER: 'dev',
+  KYC_PROVIDER: 'manual',
   JWT_SECRET: 'a-test-secret-that-is-32-chars-long',
 };
+
+const nonLocal = {
+  ...valid,
+  NODE_ENV: 'production',
+  OTP_PROVIDER: 'telegram',
+  TELEGRAM_GATEWAY_TOKEN: 'fixture',
+  PUSH_PROVIDER: 'fcm',
+  FIREBASE_SERVICE_ACCOUNT_PATH: '/fixture.json',
+};
+
+const providers = ['OTP_PROVIDER', 'PUSH_PROVIDER', 'KYC_PROVIDER', 'STAFF_MFA_PROVIDER'];
+
+describe.each([undefined, 'production', 'staging', 'dev', 'Test', 'development '])('NODE_ENV=%s', (NODE_ENV) => {
+  const env = { ...nonLocal, NODE_ENV };
+
+  it.each(providers)('rejects %s=dev even with admin disabled', (key) => {
+    expect(() => parseEnv({ ...env, [key]: 'dev' })).toThrow(new RegExp(key));
+  });
+
+  it('accepts safe settings only with secure cookies', () => {
+    expect(parseEnv(env).ADMIN_COOKIE_SECURE).toBe(true);
+    expect(() => parseEnv({ ...env, ADMIN_COOKIE_SECURE: 'false' })).toThrow(/ADMIN_COOKIE_SECURE/);
+  });
+});
+
+it.each(['development', 'test'])('allows the local simulator and admin on HTTP in %s', (NODE_ENV) => {
+  const local = { ...valid, NODE_ENV, KYC_PROVIDER: 'dev', ADMIN_ENABLED: 'true', STAFF_MFA_PROVIDER: 'dev' };
+  expect(parseEnv({ ...local, ADMIN_COOKIE_SECURE: 'false' }).ADMIN_COOKIE_SECURE).toBe(false);
+});
 
 it('rejects an env without DATABASE_URL and REDIS_URL, naming both', () => {
   expect(() => parseEnv({})).toThrow(/DATABASE_URL[\s\S]*REDIS_URL/);
@@ -113,6 +144,17 @@ it('has no default OTP provider, so no deploy gets the fixed dev code by acciden
   expect(() => parseEnv({ ...valid, OTP_PROVIDER: 'twilio' })).toThrow(/OTP_PROVIDER/);
 });
 
+it('has no default KYC provider, so no deploy auto-approves drivers by accident', () => {
+  expect(() => parseEnv({ ...valid, KYC_PROVIDER: undefined })).toThrow(/KYC_PROVIDER/);
+  expect(() => parseEnv({ ...valid, KYC_PROVIDER: 'didit' })).toThrow(/KYC_PROVIDER/);
+  expect(parseEnv({ ...valid, KYC_PROVIDER: 'dev' }).KYC_PROVIDER).toBe('dev');
+});
+
+it('refuses the dev KYC provider in production', () => {
+  expect(() => parseEnv({ ...nonLocal, KYC_PROVIDER: 'dev' })).toThrow(/not allowed in production\n.*KYC_PROVIDER/);
+  expect(parseEnv(nonLocal).KYC_PROVIDER).toBe('manual');
+});
+
 it('requires a JWT secret long enough for HS256, without echoing it', () => {
   expect(() => parseEnv({ ...valid, JWT_SECRET: undefined })).toThrow(/JWT_SECRET/);
   const run = () => parseEnv({ ...valid, JWT_SECRET: 'short-s3cret' });
@@ -148,7 +190,7 @@ describe('admin (staff) auth', () => {
   const admin = { ...valid, ADMIN_ENABLED: 'true', STAFF_MFA_PROVIDER: 'dev' };
 
   it('is off by default, and off it needs no MFA provider even in production', () => {
-    expect(parseEnv({ ...valid, NODE_ENV: 'production' })).toMatchObject({ ADMIN_ENABLED: false, NODE_ENV: 'production' });
+    expect(parseEnv(nonLocal)).toMatchObject({ ADMIN_ENABLED: false, NODE_ENV: 'production' });
     expect(parseEnv({ ...valid, ADMIN_ENABLED: 'false' }).ADMIN_ENABLED).toBe(false);
   });
 
@@ -159,8 +201,8 @@ describe('admin (staff) auth', () => {
   });
 
   it('refuses the dev MFA provider and a non-Secure cookie in production', () => {
-    expect(() => parseEnv({ ...admin, NODE_ENV: 'production' })).toThrow(/STAFF_MFA_PROVIDER/);
-    const insecure = () => parseEnv({ ...admin, NODE_ENV: 'production', ADMIN_COOKIE_SECURE: 'false' });
+    expect(() => parseEnv({ ...admin, ...nonLocal })).toThrow(/STAFF_MFA_PROVIDER/);
+    const insecure = () => parseEnv({ ...admin, ...nonLocal, ADMIN_COOKIE_SECURE: 'false' });
     expect(insecure).toThrow(/ADMIN_COOKIE_SECURE/);
     expect(parseEnv({ ...admin, ADMIN_COOKIE_SECURE: 'false' }).ADMIN_COOKIE_SECURE).toBe(false);
   });
@@ -176,7 +218,7 @@ describe('admin (staff) auth', () => {
 
     it('accepts duo with its four keys, in dev and production', () => {
       expect(parseEnv(duo)).toMatchObject({ STAFF_MFA_PROVIDER: 'duo', ...duoKeys });
-      expect(parseEnv({ ...duo, NODE_ENV: 'production' })).toMatchObject({ STAFF_MFA_PROVIDER: 'duo' });
+      expect(parseEnv({ ...duo, ...nonLocal })).toMatchObject({ STAFF_MFA_PROVIDER: 'duo' });
     });
 
     it('requires each of the four keys, naming only the missing one', () => {
@@ -205,7 +247,9 @@ describe('admin (staff) auth', () => {
     it('needs an https redirect URL in production; http only for local dev', () => {
       const http = { ...duo, DUO_REDIRECT_URL: 'http://localhost:5173/admin/mfa/callback' };
       expect(parseEnv(http).DUO_REDIRECT_URL).toBe(http.DUO_REDIRECT_URL);
-      expect(() => parseEnv({ ...http, NODE_ENV: 'production' })).toThrow(/DUO_REDIRECT_URL/);
+      for (const NODE_ENV of [undefined, 'production', 'staging']) {
+        expect(() => parseEnv({ ...http, ...nonLocal, NODE_ENV })).toThrow(/DUO_REDIRECT_URL/);
+      }
       expect(() => parseEnv({ ...duo, DUO_REDIRECT_URL: 'ftp://lern.example/cb' })).toThrow(/DUO_REDIRECT_URL/);
     });
   });

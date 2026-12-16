@@ -7,8 +7,12 @@ import { UsersRepository } from './users.repository';
 export class UsersService {
   constructor(private readonly users: UsersRepository) {}
 
-  findOrCreateByPhone(phone: string): Promise<string> {
-    return this.users.upsertByPhone(phone);
+  findOrCreateByPhone(tx: EntityManager, phone: string): Promise<string> {
+    return this.users.upsertByPhone(tx, phone);
+  }
+
+  async lockForLogout(tx: EntityManager, userId: string): Promise<void> {
+    if (!(await this.users.lockForLogout(tx, userId))) throw new NotFoundException();
   }
 
   // Takes the caller's transaction so the grant commits or rolls back with the change that earned it
@@ -16,8 +20,8 @@ export class UsersService {
     return this.users.grantRole(tx, userId, role);
   }
 
-  roles(userId: string): Promise<Role[]> {
-    return this.users.roles(userId);
+  roles(tx: EntityManager, userId: string): Promise<Role[]> {
+    return this.users.roles(tx, userId);
   }
 
   async me(userId: string): Promise<Me> {

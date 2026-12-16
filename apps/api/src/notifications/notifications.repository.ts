@@ -1,6 +1,7 @@
 import type { PushLocale, RegisterDevice } from '@lern/contracts';
 import { Injectable } from '@nestjs/common';
 import { DataSource } from 'typeorm';
+import { runIdempotentTx } from '../shared/idempotency/idempotency.interceptor';
 
 // One phone may sign in to several accounts over time, and one account may have several phones
 const MAX_TOKENS_PER_USER = 5;
@@ -12,17 +13,20 @@ export class NotificationsRepository {
   // The token is the phone: signing in on it takes it over, so the previous user's pushes stop reaching this phone.
   // The DELETE sees the table as it was before this statement, hence the `<> $1` and the limit minus one. Its own
   // `user_id` check is re-read after a lock wait, so a token another user took over meanwhile is not trimmed.
+  // Its own transaction, so PUT /me/device-token stores its Idempotency-Key receipt with the upsert.
   async register(userId: string, { token, platform, locale }: RegisterDevice): Promise<void> {
-    await this.db.query(
-      `WITH upserted AS (
-         INSERT INTO device_tokens (token, user_id, platform, locale) VALUES ($1, $2, $3, $4)
-         ON CONFLICT (token) DO UPDATE SET user_id = EXCLUDED.user_id, platform = EXCLUDED.platform, locale = EXCLUDED.locale, updated_at = now()
-       )
-       DELETE FROM device_tokens WHERE user_id = $2 AND token IN (
-         SELECT token FROM device_tokens WHERE user_id = $2 AND token <> $1 ORDER BY updated_at DESC OFFSET $5
-       )`,
-      [token, userId, platform, locale, MAX_TOKENS_PER_USER - 1],
-    );
+    await runIdempotentTx(this.db, async (m) => {
+      await m.query(
+        `WITH upserted AS (
+           INSERT INTO device_tokens (token, user_id, platform, locale) VALUES ($1, $2, $3, $4)
+           ON CONFLICT (token) DO UPDATE SET user_id = EXCLUDED.user_id, platform = EXCLUDED.platform, locale = EXCLUDED.locale, updated_at = now()
+         )
+         DELETE FROM device_tokens WHERE user_id = $2 AND token IN (
+           SELECT token FROM device_tokens WHERE user_id = $2 AND token <> $1 ORDER BY updated_at DESC OFFSET $5
+         )`,
+        [token, userId, platform, locale, MAX_TOKENS_PER_USER - 1],
+      );
+    });
   }
 
   // nowMs is the database's clock, so every instance agrees on what has expired

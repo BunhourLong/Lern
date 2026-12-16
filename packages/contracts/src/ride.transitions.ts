@@ -12,6 +12,7 @@ const RIDE_TRANSITIONS: readonly Transition[] = [
   { action: 'complete', actor: 'driver', from: ['in_progress'], to: 'completed' },
   { action: 'expire', actor: 'system', from: ['searching'], to: 'no_driver_found' },
   { action: 'cancel', actor: 'rider', from: ['searching', 'driver_assigned', 'driver_arrived'], to: 'cancelled' },
+  { action: 'cancel', actor: 'admin', from: ['driver_assigned', 'driver_arrived'], to: 'cancelled' },
   { action: 'cancel', actor: 'driver', from: ['driver_assigned', 'driver_arrived'], to: 'cancelled' },
 ];
 

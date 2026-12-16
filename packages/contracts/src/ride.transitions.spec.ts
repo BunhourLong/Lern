@@ -1,4 +1,4 @@
-import { rideActionSchema, rideActorSchema, rideStatusSchema, type RideStatus } from './ride.schema';
+import { cancelRideSchema, rideActionSchema, rideActorSchema, rideStatusSchema, type RideStatus } from './ride.schema';
 import { rideTransition } from './ride.transitions';
 
 // The spec, written out by hand (PLAN.md §4): every legal "from action actor" move. Everything else is illegal.
@@ -13,6 +13,8 @@ const LEGAL = new Set([
   'driver_arrived cancel rider',
   'driver_assigned cancel driver',
   'driver_arrived cancel driver',
+  'driver_assigned cancel admin',
+  'driver_arrived cancel admin',
 ]);
 
 const statuses = rideStatusSchema.options;
@@ -46,4 +48,10 @@ it('has no way out of a terminal status, and no rider exit from in_progress', ()
     actions.flatMap((action) => actor.filter((a) => rideTransition(action, a)?.from.includes(from)));
   for (const terminal of ['completed', 'cancelled', 'no_driver_found'] as const) expect(exits(terminal)).toEqual([]);
   expect(exits('in_progress', ['rider'])).toEqual([]);
+});
+
+it('allows only staff to use the restriction reason and only before pickup', () => {
+  expect(rideActorSchema.parse('admin')).toBe('admin');
+  expect(rideTransition('cancel', 'admin')).toMatchObject({ from: ['driver_assigned', 'driver_arrived'], to: 'cancelled' });
+  expect(cancelRideSchema.safeParse({ reason: 'driver_restricted' }).success).toBe(false);
 });

@@ -3,8 +3,12 @@ import { HttpStatus, type INestApplication } from '@nestjs/common';
 import { io, type Socket } from 'socket.io-client';
 import request from 'supertest';
 import type { App } from 'supertest/types';
+import { randomUUID } from 'node:crypto';
 import { DataSource } from 'typeorm';
+import { type OutboxEvent, OutboxRepository } from '../src/outbox/outbox.repository';
+import { createDataSource } from '../src/shared/database/database';
 import { type Actor, bootApp, signIn } from './support/actors';
+import { isolatedDatabase } from './support/isolated-database';
 import { assign } from './support/offers';
 
 let app: INestApplication<App>;
@@ -117,5 +121,28 @@ it('delivers rows nobody kicked for (writer crashed after commit) and removes wh
   for (const end = Date.now() + 2000; (await db().query<unknown[]>('SELECT 1 FROM outbox_events WHERE id = $1', [id])).length > 0; ) {
     if (Date.now() > end) throw new Error('row still there after it was sent');
     await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+});
+
+// Sentinel tests and clients rely on a batch going out in commit (id) order. Updating the oldest row moves its tuple to
+// the end of the heap, so a plan that returns rows in scan order would hand them over out of order.
+it('hands a claimed batch to send in id order, whatever the heap order', async () => {
+  // Own database with no dispatcher: nothing else claims these rows
+  const own = await createDataSource(await isolatedDatabase()).initialize();
+  try {
+    const insert = async () =>
+      (
+        await own.query<{ id: string }[]>(
+          `INSERT INTO outbox_events (topic, recipients, payload) VALUES ('test:order', ARRAY[$1]::uuid[], '{}') RETURNING id`,
+          [randomUUID()],
+        )
+      )[0].id;
+    const ids = [await insert(), await insert(), await insert()];
+    await own.query(`UPDATE outbox_events SET payload = payload WHERE id = $1`, [ids[0]]);
+    let sent: OutboxEvent[] = [];
+    expect(await new OutboxRepository(own).claim(10, (events) => void (sent = events))).toBe(3);
+    expect(sent.map((e) => e.id)).toEqual(ids);
+  } finally {
+    await own.destroy();
   }
 });

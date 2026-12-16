@@ -1,4 +1,5 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable } from '@nestjs/common';
+import { requireLocalProvider } from '../shared/config/env';
 import { OtpProvider } from './otp.provider';
 
 const DEV_CODE = '000000';
@@ -6,10 +7,12 @@ const DEV_CODE = '000000';
 // Dev/test only (OTP_PROVIDER=dev): sends nothing and accepts one fixed code for every phone
 @Injectable()
 export class DevOtpProvider extends OtpProvider {
-  private readonly logger = new Logger(DevOtpProvider.name);
+  constructor() {
+    super();
+    requireLocalProvider();
+  }
 
-  send(phone: string): Promise<void> {
-    this.logger.log(`OTP for ${phone} is ${DEV_CODE}`);
+  send(): Promise<void> {
     return Promise.resolve();
   }
 

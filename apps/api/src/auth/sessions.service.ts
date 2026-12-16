@@ -2,6 +2,7 @@ import type { TokenPair } from '@lern/contracts';
 import { Injectable, UnauthorizedException } from '@nestjs/common';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { DataSource, type EntityManager } from 'typeorm';
+import { runIdempotentTx } from '../shared/idempotency/idempotency.interceptor';
 import { UsersService } from '../users/users.service';
 import { AccessTokenService } from './access-token.service';
 import { OtpService } from './otp.service';
@@ -25,14 +26,17 @@ export class SessionsService {
 
   async start(phone: string, code: string): Promise<TokenPair> {
     if (!(await this.otp.verify(phone, code))) throw new UnauthorizedException('Invalid code');
-    const userId = await this.users.findOrCreateByPhone(phone);
-    return this.db.transaction((tx) => this.issue(tx, userId, randomUUID()));
+    // Hold the user row through issuance. Login before revokeAll is included, login after it survives.
+    return this.db.transaction(async (tx) => {
+      const userId = await this.users.findOrCreateByPhone(tx, phone);
+      return this.issue(tx, userId, randomUUID());
+    });
   }
 
   async refresh(refreshToken: string): Promise<TokenPair> {
     const tokenHash = hash(refreshToken);
-    // Returns null rather than throwing, so the family revocation commits
-    const pair = await this.db.transaction(async (tx) => {
+    // Returns null rather than throwing, so the family revocation commits (and the 401 stores no receipt)
+    const pair = await runIdempotentTx(this.db, async (tx): Promise<TokenPair | null> => {
       // Serialise with logout before claiming: see SessionsRepository.lockFamily
       const familyId = await this.sessions.familyOf(tx, tokenHash);
       if (familyId) await this.sessions.lockFamily(tx, familyId);
@@ -40,7 +44,7 @@ export class SessionsService {
       if (claimed) return this.issue(tx, claimed.userId, claimed.familyId);
       await this.sessions.revokeFamilyIfReused(tx, tokenHash);
       return null;
-    });
+    }, { commitWithoutReceipt: (result) => result === null });
     if (!pair) throw new UnauthorizedException('Invalid refresh token');
     return pair;
   }
@@ -57,11 +61,16 @@ export class SessionsService {
     });
   }
 
+  async revokeAll(tx: EntityManager, userId: string): Promise<number> {
+    await this.users.lockForLogout(tx, userId);
+    return this.sessions.revokeAll(tx, userId);
+  }
+
   private async issue(tx: EntityManager, userId: string, familyId: string): Promise<TokenPair> {
     const refreshToken = randomBytes(32).toString('base64url');
     await this.sessions.insert(tx, userId, familyId, hash(refreshToken), REFRESH_TTL_SECONDS);
     // Roles are re-read on every refresh, so a role change reaches the token within its 15-minute life
-    const accessToken = await this.tokens.sign({ id: userId, roles: await this.users.roles(userId) });
+    const accessToken = await this.tokens.sign({ id: userId, roles: await this.users.roles(tx, userId) }, familyId);
     return { accessToken, refreshToken };
   }
 }

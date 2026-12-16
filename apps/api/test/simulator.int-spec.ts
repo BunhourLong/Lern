@@ -7,12 +7,11 @@ import { isolatedDatabase } from './support/isolated-database';
 
 let app: INestApplication<App>;
 let url: string;
-let databaseUrl: string;
 
 // Matching runs here (worker + sweep), so the suite gets its own database: the sweep scans every searching ride
 beforeAll(async () => {
-  databaseUrl = await isolatedDatabase();
-  app = await bootApp({}, { DATABASE_URL: databaseUrl, MATCHING_WORKER: true, SWEEP_INTERVAL_MS: 500 });
+  // KYC_PROVIDER=dev: simulated drivers verify through POST /drivers/me/verification
+  app = await bootApp({}, { DATABASE_URL: await isolatedDatabase(), MATCHING_WORKER: true, SWEEP_INTERVAL_MS: 500, KYC_PROVIDER: 'dev' });
   await app.listen(0, '127.0.0.1');
   url = await app.getUrl();
 });
@@ -29,7 +28,6 @@ const straight: Router = (from, to) => Promise.resolve([from, to]);
 it('drives a booked ride from searching to completed through the real API and socket', async () => {
   const sim = await Simulation.start({
     api: url,
-    databaseUrl,
     router: straight,
     drivers: 2,
     riders: 1,
