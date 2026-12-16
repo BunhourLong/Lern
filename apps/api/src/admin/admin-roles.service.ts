@@ -1,6 +1,7 @@
 import type { CreateStaffRole, StaffRoleDetail, UpdateStaffRole } from '@lern/contracts';
 import { BadRequestException, ConflictException, ForbiddenException, Injectable, NotFoundException, UnauthorizedException } from '@nestjs/common';
 import { DataSource, type EntityManager } from 'typeorm';
+import { runIdempotentTx } from '../shared/idempotency/idempotency.interceptor';
 import { PG_FOREIGN_KEY_VIOLATION, PG_RESTRICT_VIOLATION, PG_UNIQUE_VIOLATION, pgErrorCode } from '../shared/database/pg-error';
 import { AdminAuditRepository } from './admin-audit.repository';
 import { AdminRolesRepository, type StaffRoleSnapshot } from './admin-roles.repository';
@@ -47,7 +48,7 @@ export class AdminRolesService {
 
   async create(staffUserId: string, dto: CreateStaffRole, ip: string): Promise<StaffRoleDetail> {
     try {
-      return await this.db.transaction(async (tx) => {
+      return await runIdempotentTx(this.db, async (tx) => {
         const actorRoleIds = await this.lockActor(tx, staffUserId);
         // Neither the actor's roles nor an assigner change or go before this commits. Assigners gain an outbound delegation
         // (invitableRoleIds), so they are locked for update: a staff write holding them shared (AdminStaffService) then
@@ -71,7 +72,7 @@ export class AdminRolesService {
     const id = rawId.toLowerCase();
     const next = dto.assignableByRoleIds;
     try {
-      return await this.db.transaction(async (tx) => {
+      return await runIdempotentTx(this.db, async (tx) => {
         const actorRoleIds = await this.lockActor(tx, staffUserId);
         // The actor's roles, the target and its new assigners in one locking statement (see AdminRolesRepository.lock)
         const locked = await this.roles.lock(tx, unique([...actorRoleIds, id, ...(next ?? [])]), 'UPDATE');
@@ -103,7 +104,7 @@ export class AdminRolesService {
   async delete(staffUserId: string, rawId: string, reason: string, ip: string): Promise<void> {
     const id = rawId.toLowerCase();
     try {
-      await this.db.transaction(async (tx) => {
+      await runIdempotentTx(this.db, async (tx) => {
         const actorRoleIds = await this.lockActor(tx, staffUserId);
         const locked = await this.roles.lock(tx, unique([...actorRoleIds, id]), 'UPDATE');
         if (!locked.some((r) => r.id === id)) throw new NotFoundException('Role not found');

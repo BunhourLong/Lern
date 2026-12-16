@@ -23,9 +23,10 @@ import { DataSource, type EntityManager, QueryFailedError } from 'typeorm';
 import { OutboxService } from '../outbox/outbox.service';
 import { PricingService } from '../pricing/pricing.service';
 import { DriversService } from '../drivers/drivers.service';
+import { runIdempotentTx } from '../shared/idempotency/idempotency.interceptor';
 import { decodeKeysetCursor, encodeKeysetCursor, uuidCursorIdSchema } from '../shared/pagination/cursor';
 import { MatchingQueue } from '../shared/queue/matching-queue';
-import { type MatchableRide, type MovedRide, RidesRepository } from './rides.repository';
+import { type MatchableRide, RidesRepository } from './rides.repository';
 
 const CONFLICTS: Record<string, string> = {
   rides_quote_id_key: 'Quote already booked',
@@ -37,6 +38,9 @@ const CONFLICTS: Record<string, string> = {
 function refused(code: string, message: string): ConflictException {
   return new ConflictException({ statusCode: HttpStatus.CONFLICT, code, message });
 }
+
+// The guarded write matched nothing: rolls back the key's claim, then reads outside the transaction say why
+class Missed extends Error {}
 
 // Maps a unique violation the schema uses to decide a race onto a 409; anything else is rethrown
 function conflict(err: unknown): unknown {
@@ -57,20 +61,23 @@ export class RidesService {
     private readonly rides: RidesRepository,
   ) {}
 
-  // The quote is immutable, so reading it outside the insert is safe; the uniques decide the races
+  // The quote is immutable, so reading it before the insert is safe; the uniques decide the races
   async book(riderId: string, quoteId: string): Promise<Ride> {
-    const quote = await this.pricing.findQuote(riderId, quoteId);
-    if (!quote) throw new NotFoundException('Quote not found');
-    if (quote.expired) throw new GoneException('Quote expired, request a new one');
-    let ride: Ride;
     try {
-      ride = await this.rides.insert(riderId, { quoteId, ...quote });
+      return await runIdempotentTx(this.db, async (tx) => {
+        const quote = await this.pricing.findQuote(tx, riderId, quoteId);
+        if (!quote) throw new NotFoundException('Quote not found');
+        if (quote.expired) throw new GoneException('Quote expired, request a new one');
+        return this.rides.insert(tx, riderId, { quoteId, ...quote });
+      }, {
+        afterCommit: (ride) => {
+          this.outbox.kick();
+          this.match(ride.id);
+        },
+      });
     } catch (err) {
       throw conflict(err);
     }
-    this.outbox.kick();
-    this.match(ride.id);
-    return ride;
   }
 
   // An accepted offer assigns its ride, inside matching's transaction (which kicks the outbox after commit).
@@ -97,15 +104,20 @@ export class RidesService {
   // Either side may cancel, each from its own statuses (contracts table). Accept never assigns a ride's own
   // rider, so the caller is on at most one side and at most one of the two guarded UPDATEs can match.
   async cancel(userId: string, rideId: string, reason: CancelReason): Promise<Ride> {
-    const ride = await this.move(userId, rideId, ['rider', 'driver'], 'cancel', reason);
-    this.match(rideId); // ends its pending offer
-    return ride;
+    return this.move(userId, rideId, ['rider', 'driver'], 'cancel', reason, () => this.match(rideId)); // ends its pending offer
   }
 
   // The insert decides the common case; on a miss the reads say why. Ratings are final: a repeat is a 409, not an update.
   async rate(userId: string, rideId: string, body: CreateRating): Promise<Rating> {
-    const rated = await this.rides.insertRating(userId, rideId, body);
-    if (rated) return rated;
+    try {
+      return await runIdempotentTx(this.db, async (tx) => {
+        const rated = await this.rides.insertRating(tx, userId, rideId, body);
+        if (!rated) throw new Missed();
+        return rated;
+      });
+    } catch (err) {
+      if (!(err instanceof Missed)) throw err;
+    }
     // Only a participant gets a reason; anyone else can't tell the ride exists
     const mine = await this.rides.findForParticipant(rideId, userId);
     if (!mine) throw new NotFoundException('Ride not found');
@@ -146,28 +158,32 @@ export class RidesService {
     actors: readonly ('rider' | 'driver')[],
     action: RideAction,
     cancelReason?: CancelReason,
+    afterCommit?: () => void,
   ): Promise<Ride> {
-    for (const actor of actors) {
-      const t = rideTransition(action, actor);
-      if (!t) throw new Error(`No ${action} transition for ${actor}`);
-      let row: MovedRide | undefined;
-      try {
-        row = await this.db.transaction(async (m) => {
+    // One transaction for every side tried: a missed guarded UPDATE changes nothing, and the key is claimed once
+    try {
+      return await runIdempotentTx(this.db, async (m) => {
+        for (const actor of actors) {
+          const t = rideTransition(action, actor);
+          if (!t) throw new Error(`No ${action} transition for ${actor}`);
           const moved = await this.rides.transition(userId, rideId, actor, action, t, cancelReason, m);
+          if (!moved) continue;
           // A ride that ends frees its driver (or ends their shift past the debt limit). A driver who isn't on_trip
           // has drifted: the move misses, the ride change still stands, and the reconciler repairs the driver.
-          if (moved?.driverId && (moved.status === 'completed' || moved.status === 'cancelled')) {
+          if (moved.driverId && (moved.status === 'completed' || moved.status === 'cancelled')) {
             await this.drivers.endTrip(m, moved.driverId);
           }
           return moved;
-        });
-      } catch (err) {
-        throw conflict(err);
-      }
-      if (row) {
-        this.outbox.kick();
-        return row;
-      }
+        }
+        throw new Missed();
+      }, {
+        afterCommit: () => {
+          this.outbox.kick();
+          afterCommit?.();
+        },
+      });
+    } catch (err) {
+      if (!(err instanceof Missed)) throw conflict(err);
     }
     // Only a participant gets the snapshot to reconcile with; anyone else can't tell the ride exists
     const mine = await this.rides.findForParticipant(rideId, userId);

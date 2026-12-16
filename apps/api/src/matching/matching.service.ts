@@ -4,6 +4,7 @@ import { DataSource, type EntityManager } from 'typeorm';
 import { DriversService } from '../drivers/drivers.service';
 import { OutboxService } from '../outbox/outbox.service';
 import { RidesService } from '../rides/rides.service';
+import { runIdempotentTx } from '../shared/idempotency/idempotency.interceptor';
 import { MatchingQueue, type Retry } from '../shared/queue/matching-queue';
 import { searchRadiusM } from './domain/search-radius';
 import { EtaProvider } from './eta.provider';
@@ -21,7 +22,7 @@ type ReconcileCount =
   | 'stuckNoHeartbeat'
   | 'stuckOverCap';
 
-// Rolls an accept back when the offer or the ride is no longer in a state that allows it
+// Rolls an accept or decline back when the offer or the ride is no longer in a state that allows it
 class NotAccepted extends Error {}
 
 @Injectable()
@@ -123,9 +124,8 @@ export class MatchingService {
   // One transaction, ride first (lock order ride → offer → driver): the guarded ride move, the guarded offer
   // move (invariant 3) and the driver's reserved → on_trip. Any one missing rolls back all three.
   async accept(driverId: string, offerId: string): Promise<Ride> {
-    let ride: Ride;
     try {
-      ride = await this.db.transaction(async (m) => {
+      return await runIdempotentTx(this.db, async (m) => {
         const offer = await this.offers.findForDriver(m, offerId, driverId);
         if (!offer) throw new NotFoundException('Offer not found');
         // Before assign: its write of rides.driver_id FK-locks the driver row, hiding them from SKIP LOCKED matching
@@ -134,26 +134,27 @@ export class MatchingService {
         if (!assigned || !(await this.offers.accept(m, offerId, driverId))) throw new NotAccepted();
         if (!(await this.drivers.move(m, driverId, 'assign'))) throw new NotAccepted();
         return assigned;
-      });
+      }, { afterCommit: () => this.outbox.kick() });
     } catch (err) {
       if (err instanceof NotAccepted) throw await this.conflict(driverId, offerId, 'accepted');
       throw err;
     }
-    this.outbox.kick();
-    return ride;
   }
 
   async decline(driverId: string, offerId: string): Promise<Offer> {
-    const offer = await this.db.transaction(async (m) => {
-      await this.offers.lockOfferRide(m, offerId, driverId);
-      const declined = await this.offers.decline(m, offerId, driverId);
-      // A driver who isn't reserved has drifted; the reconciler repairs that
-      if (declined) await this.drivers.move(m, driverId, 'release');
-      return declined;
-    });
-    if (!offer) throw await this.conflict(driverId, offerId, 'declined');
-    this.redispatch(offer.rideId);
-    return offer;
+    try {
+      return await runIdempotentTx(this.db, async (m) => {
+        await this.offers.lockOfferRide(m, offerId, driverId);
+        const declined = await this.offers.decline(m, offerId, driverId);
+        if (!declined) throw new NotAccepted();
+        // A driver who isn't reserved has drifted; the reconciler repairs that
+        await this.drivers.move(m, driverId, 'release');
+        return declined;
+      }, { afterCommit: (offer) => this.redispatch(offer.rideId) });
+    } catch (err) {
+      if (err instanceof NotAccepted) throw await this.conflict(driverId, offerId, 'declined');
+      throw err;
+    }
   }
 
   // Postcommit only. The sweep picks up any searching ride left without an offer if enqueue fails.

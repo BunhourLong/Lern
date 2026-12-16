@@ -3,6 +3,7 @@ import { ForbiddenException, Injectable, NotFoundException, UnauthorizedExceptio
 import { DataSource } from 'typeorm';
 import { DriversService } from '../drivers/drivers.service';
 import { OutboxService } from '../outbox/outbox.service';
+import { runIdempotentTx } from '../shared/idempotency/idempotency.interceptor';
 import { decodeKeysetCursor, encodeKeysetCursor, uuidCursorIdSchema } from '../shared/pagination/cursor';
 import { AdminAuditRepository } from './admin-audit.repository';
 import { AdminRolesRepository } from './admin-roles.repository';
@@ -49,7 +50,7 @@ export class AdminDriverVerificationsService {
 
   private async decide(actorId: string, rawId: string, decision: Decision, ip: string): Promise<AdminDriverVerificationDetail> {
     const id = rawId.toLowerCase();
-    const detail = await this.db.transaction(async (tx) => {
+    return runIdempotentTx(this.db, async (tx) => {
       const roleIds = await this.roles.lockActor(tx, actorId);
       if (!roleIds) throw new UnauthorizedException(); // disabled while the request waited
       await this.roles.lock(tx, roleIds, 'SHARE');
@@ -82,8 +83,6 @@ export class AdminDriverVerificationsService {
         after: { status: after.status, driverVerification: after.driver.verification },
       });
       return after;
-    });
-    this.outbox.kick();
-    return detail;
+    }, { afterCommit: () => this.outbox.kick() });
   }
 }

@@ -1,6 +1,6 @@
 import type { CreateQuote, Money, Point, VehicleType } from '@lern/contracts';
 import { Injectable } from '@nestjs/common';
-import { DataSource } from 'typeorm';
+import { DataSource, type EntityManager } from 'typeorm';
 import type { FareBreakdown, RateCard } from './domain/fare';
 import type { Route } from './route.provider';
 
@@ -23,8 +23,8 @@ export class PricingRepository {
 
   // The newest card already active by the database clock. Cards are append-only, so no lock: the quote
   // stores this id and the amount priced from it, and that row can never change afterwards.
-  async activeCard(vehicleType: VehicleType): Promise<RateCard & { id: string }> {
-    const [card] = await this.db.query<(RateCard & { id: string })[]>(
+  async activeCard(m: EntityManager, vehicleType: VehicleType): Promise<RateCard & { id: string }> {
+    const [card] = await m.query<(RateCard & { id: string })[]>(
       `SELECT id, base, per_km AS "perKm", per_min AS "perMin", minimum_fare AS "minimumFare", booking_fee AS "bookingFee"
        FROM rate_cards WHERE vehicle_type = $1 AND active_from <= now()
        ORDER BY active_from DESC LIMIT 1`,
@@ -36,6 +36,7 @@ export class PricingRepository {
 
   // Expiry comes from the database clock, the same one POST /rides will check it against
   async insertQuote(
+    m: EntityManager,
     riderId: string,
     input: CreateQuote,
     route: Route,
@@ -44,7 +45,7 @@ export class PricingRepository {
     rateCardId: string,
     ttlSeconds: number,
   ): Promise<{ id: string; expiresAt: Date }> {
-    const [row] = await this.db.query<{ id: string; expiresAt: Date }[]>(
+    const [row] = await m.query<{ id: string; expiresAt: Date }[]>(
       `INSERT INTO quotes (rider_id, pickup, dropoff, vehicle_type, distance_m, duration_s, amount_minor, currency,
                            surge_bp, breakdown, rate_card_id, expires_at)
        VALUES ($1, ST_SetSRID(ST_MakePoint($2, $3), 4326), ST_SetSRID(ST_MakePoint($4, $5), 4326), $6, $7, $8, $9, $10,
@@ -88,8 +89,8 @@ export class PricingRepository {
   }
 
   // Owner in the WHERE, so another rider's quote is indistinguishable from a missing one
-  async findForRider(riderId: string, quoteId: string): Promise<BookableQuote | undefined> {
-    const [row] = await this.db.query<BookableQuote[]>(
+  async findForRider(m: EntityManager, riderId: string, quoteId: string): Promise<BookableQuote | undefined> {
+    const [row] = await m.query<BookableQuote[]>(
       `SELECT q.vehicle_type AS "vehicleType",
               json_build_object('lat', ST_Y(pickup::geometry), 'lng', ST_X(pickup::geometry)) AS pickup,
               json_build_object('lat', ST_Y(dropoff::geometry), 'lng', ST_X(dropoff::geometry)) AS dropoff,

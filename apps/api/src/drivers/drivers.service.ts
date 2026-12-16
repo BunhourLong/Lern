@@ -22,6 +22,7 @@ import {
 } from '@nestjs/common';
 import { DataSource, type EntityManager } from 'typeorm';
 import { PG_UNIQUE_VIOLATION, pgErrorCode } from '../shared/database/pg-error';
+import { runIdempotentTx } from '../shared/idempotency/idempotency.interceptor';
 import type { KeysetCursor } from '../shared/pagination/cursor';
 import { OutboxService } from '../outbox/outbox.service';
 import { UsersService } from '../users/users.service';
@@ -54,13 +55,12 @@ export class DriversService {
 
   // Profile and role in one transaction: never a driver row without the role, or the reverse
   async apply(userId: string, input: ApplyDriver): Promise<DriverProfile> {
-    const profile = await this.db.transaction(async (tx) => {
+    return runIdempotentTx(this.db, async (tx) => {
       const created = await this.drivers.insert(tx, userId, input);
-      if (created) await this.users.grantRole(tx, userId, 'driver');
+      if (!created) throw new ConflictException('Already applied to drive');
+      await this.users.grantRole(tx, userId, 'driver');
       return created;
     });
-    if (!profile) throw new ConflictException('Already applied to drive');
-    return profile;
   }
 
   async profile(userId: string): Promise<DriverProfile> {
@@ -81,9 +81,8 @@ export class DriversService {
   // Opens a verification attempt for a driver still waiting for review. The drivers row lock serialises a driver's
   // starts; the one-open index is the backstop behind it.
   async startVerification(userId: string): Promise<DriverVerificationAttempt> {
-    let attempt: DriverVerificationAttempt;
     try {
-      attempt = await this.db.transaction(async (tx) => {
+      return await runIdempotentTx(this.db, async (tx) => {
         const verification = await this.drivers.lockVerification(tx, userId);
         if (!verification) throw new NotFoundException('Not a driver');
         if (verification !== 'pending') {
@@ -108,6 +107,10 @@ export class DriversService {
         // Lock order: drivers row (locked above), attempts, then the drivers update and its outbox row
         if (status === 'approved') await this.drivers.approve(tx, userId);
         return inserted;
+      }, {
+        afterCommit: (attempt) => {
+          if (attempt.status === 'approved') this.outbox.kick();
+        },
       });
     } catch (err) {
       const constraint = (err as { constraint?: unknown }).constraint;
@@ -116,8 +119,6 @@ export class DriversService {
       const open = await this.drivers.openAttempt(this.db.manager, userId);
       throw open ? inProgress(open) : err;
     }
-    if (attempt.status === 'approved') this.outbox.kick();
-    return attempt;
   }
 
   // Staff review (admin), read on the caller's manager and written inside the admin's transaction, which holds the
@@ -199,37 +200,39 @@ export class DriversService {
   // Going online needs a verified driver; going offline doesn't (a suspended driver must be able to stop).
   // Asking for the state the driver is already in changes nothing, so a retried toggle never fails.
   async setOnline(userId: string, online: boolean): Promise<Availability> {
-    const state = await this.drivers.state(userId);
-    if (!state) throw new NotFoundException('Not a driver');
     const notVerified = (verification: DriverVerification) =>
       new ForbiddenException({ statusCode: HttpStatus.FORBIDDEN, message: 'Driver is not verified', verification });
-    if (online && state.verification !== 'verified') throw notVerified(state.verification);
     const target = online ? 'available' : 'offline';
-    if (state.availability === target) return { availability: target };
-    // Going offline never checks: a driver in debt must be able to stop
-    const limitMinor = this.config.DRIVER_DEBT_LIMIT_MINOR;
-    if (await this.drivers.move(this.db.manager, userId, online ? 'go_online' : 'go_offline', online ? limitMinor : undefined)) {
-      return { availability: target };
-    }
-    // The move missed: a simultaneous identical request (a double tap) may have made it first, or staff suspended or
-    // banned the driver since the read above
-    const now = await this.drivers.state(userId);
-    const availability = now?.availability;
-    if (availability === target) return { availability: target };
-    if (online && now && now.verification !== 'verified') throw notVerified(now.verification);
-    if (online && !(await this.drivers.withinDebtLimit(userId, limitMinor))) {
-      throw new ForbiddenException({
-        statusCode: HttpStatus.FORBIDDEN,
-        code: 'DEBT_LIMIT',
-        message: 'Driver owes more commission than the limit',
-        limitMinor,
-        currency: 'KHR',
+    return runIdempotentTx(this.db, async (tx) => {
+      const state = await this.drivers.state(userId, tx);
+      if (!state) throw new NotFoundException('Not a driver');
+      if (online && state.verification !== 'verified') throw notVerified(state.verification);
+      if (state.availability === target) return { availability: target };
+      // Going offline never checks: a driver in debt must be able to stop
+      const limitMinor = this.config.DRIVER_DEBT_LIMIT_MINOR;
+      if (await this.drivers.move(tx, userId, online ? 'go_online' : 'go_offline', online ? limitMinor : undefined)) {
+        return { availability: target };
+      }
+      // The move missed: a simultaneous identical request (a double tap) may have made it first, or staff suspended or
+      // banned the driver since the read above
+      const now = await this.drivers.state(userId, tx);
+      const availability = now?.availability;
+      if (availability === target) return { availability: target };
+      if (online && now && now.verification !== 'verified') throw notVerified(now.verification);
+      if (online && !(await this.drivers.withinDebtLimit(userId, limitMinor, tx))) {
+        throw new ForbiddenException({
+          statusCode: HttpStatus.FORBIDDEN,
+          code: 'DEBT_LIMIT',
+          message: 'Driver owes more commission than the limit',
+          limitMinor,
+          currency: 'KHR',
+        });
+      }
+      throw new ConflictException({
+        statusCode: HttpStatus.CONFLICT,
+        message: "Can't change availability while holding an offer or on a trip",
+        availability,
       });
-    }
-    throw new ConflictException({
-      statusCode: HttpStatus.CONFLICT,
-      message: "Can't change availability while holding an offer or on a trip",
-      availability,
     });
   }
 

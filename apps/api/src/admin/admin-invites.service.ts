@@ -14,6 +14,7 @@ import { randomBytes } from 'node:crypto';
 import { Redis } from 'ioredis';
 import { DataSource, type EntityManager } from 'typeorm';
 import { PG_UNIQUE_VIOLATION, pgErrorCode } from '../shared/database/pg-error';
+import { runIdempotentTx } from '../shared/idempotency/idempotency.interceptor';
 import { decodeKeysetCursor, encodeKeysetCursor, uuidCursorIdSchema } from '../shared/pagination/cursor';
 import { consume } from '../shared/redis/rate-limit';
 import { AdminAuditRepository } from './admin-audit.repository';
@@ -84,7 +85,7 @@ export class AdminInvitesService {
   // holds its email.
   async revoke(actorId: string, rawId: string, reason: string | undefined, ip: string): Promise<StaffInviteItem> {
     const id = rawId.toLowerCase();
-    return this.db.transaction(async (tx) => {
+    return runIdempotentTx(this.db, async (tx) => {
       const actorRoleIds = await this.roles.lockActor(tx, actorId);
       if (!actorRoleIds) throw new UnauthorizedException();
       const roleId = await this.invites.roleIdOf(tx, id);

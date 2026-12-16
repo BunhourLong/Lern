@@ -242,8 +242,11 @@ export class DriversRepository {
     return row;
   }
 
-  async state(userId: string): Promise<{ verification: DriverVerification; availability: DriverAvailability } | undefined> {
-    const [row] = await this.db.query<{ verification: DriverVerification; availability: DriverAvailability }[]>(
+  async state(
+    userId: string,
+    m: EntityManager = this.db.manager,
+  ): Promise<{ verification: DriverVerification; availability: DriverAvailability } | undefined> {
+    const [row] = await m.query<{ verification: DriverVerification; availability: DriverAvailability }[]>(
       'SELECT verification, availability FROM drivers WHERE user_id = $1',
       [userId],
     );

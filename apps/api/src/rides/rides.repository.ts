@@ -62,8 +62,8 @@ export class RidesRepository {
   constructor(private readonly db: DataSource) {}
 
   // Throws a unique violation if the quote is already booked or the rider already has an active ride
-  async insert(riderId: string, ride: NewRide): Promise<Ride> {
-    const [row] = await this.db.query<Ride[]>(
+  async insert(m: EntityManager, riderId: string, ride: NewRide): Promise<Ride> {
+    const [row] = await m.query<Ride[]>(
       `WITH ride AS (
          INSERT INTO rides (rider_id, quote_id, vehicle_type, pickup, dropoff, fare_minor, currency, commission_bp, commission_minor)
          VALUES ($1, $2, $3, ST_SetSRID(ST_MakePoint($4, $5), 4326), ST_SetSRID(ST_MakePoint($6, $7), 4326), $8, $9, $10, $11)
@@ -135,8 +135,8 @@ export class RidesRepository {
 
   // One statement, matching nothing unless the caller is the ride's rider or driver, it completed within 7 days (by the
   // completed event's time, on the DB clock) and this side hasn't rated it yet. The rated side is the other participant.
-  async insertRating(userId: string, rideId: string, body: CreateRating): Promise<Rating | undefined> {
-    const [row] = await this.db.query<Rating[]>(
+  async insertRating(m: EntityManager, userId: string, rideId: string, body: CreateRating): Promise<Rating | undefined> {
+    const [row] = await m.query<Rating[]>(
       `INSERT INTO ratings (ride_id, from_user, to_user, stars, comment)
        SELECT r.id, $2, CASE WHEN r.rider_id = $2 THEN r.driver_id ELSE r.rider_id END, $3, $4
        FROM rides r

@@ -9,6 +9,7 @@ import {
 } from '@lern/contracts';
 import { BadRequestException, ConflictException, ForbiddenException, Injectable, NotFoundException, UnauthorizedException } from '@nestjs/common';
 import { DataSource, type EntityManager } from 'typeorm';
+import { runIdempotentTx } from '../shared/idempotency/idempotency.interceptor';
 import { PG_FOREIGN_KEY_VIOLATION, PG_UNIQUE_VIOLATION, pgErrorCode } from '../shared/database/pg-error';
 import { decodeKeysetCursor, encodeKeysetCursor, uuidCursorIdSchema } from '../shared/pagination/cursor';
 import { AdminAuditRepository } from './admin-audit.repository';
@@ -160,7 +161,7 @@ export class AdminStaffService {
   ): Promise<T> {
     const id = rawId.toLowerCase();
     const next = opts.nextRoleIds ?? [];
-    return this.db.transaction(async (tx) => {
+    return runIdempotentTx(this.db, async (tx) => {
       const users = await this.staff.lockUsers(tx, unique([actorId, id]), opts.superAdmins ?? false);
       // The account was disabled (or removed) while the request waited: the session it came with no longer counts
       if (users.find((u) => u.id === actorId)?.status !== 'active') throw new UnauthorizedException();
