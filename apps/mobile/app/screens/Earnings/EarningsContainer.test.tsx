@@ -258,6 +258,139 @@ test('a mode switch drops a late refresh error', async () => {
   expect(screen.getAllByLabelText(/^Week of .*0 trips/)).toHaveLength(8);
 });
 
+test('refreshes the selected period when its tab regains focus and keeps rows while it loads', async () => {
+  const refreshed = deferredEarnings();
+  const loadEarnings = jest
+    .fn(async () => empty)
+    .mockResolvedValueOnce(empty)
+    .mockResolvedValueOnce({
+      buckets: [{ ...first.buckets[0], start: '2026-11-16' }],
+    })
+    .mockReturnValueOnce(refreshed.promise);
+  const view = (focused: boolean) => (
+    <EarningsContainer
+      loadEarnings={loadEarnings}
+      showRiderHistory={false}
+      onOpenHistory={jest.fn()}
+      now={now}
+      focused={focused}
+    />
+  );
+  const { rerender } = await render(view(true));
+  await fireEvent.press(tab('Week'));
+  await rerender(view(true));
+  await rerender(view(false));
+  expect(loadEarnings).toHaveBeenCalledTimes(2);
+  expect(screen.getByLabelText(/^Week of .*1 trip,/)).toBeOnTheScreen();
+
+  await rerender(view(true));
+
+  expect(loadEarnings.mock.calls).toEqual([
+    [dayQuery],
+    [weekQuery],
+    [weekQuery],
+  ]);
+  expect(scroll().props.refreshControl.props.refreshing).toBe(true);
+  expect(tab('Week')).toBeSelected();
+  expect(screen.getByLabelText(/^Week of .*1 trip,/)).toBeOnTheScreen();
+  await act(() => refreshed.resolve(empty));
+  expect(scroll().props.refreshControl.props.refreshing).toBe(false);
+  expect(screen.queryByLabelText(/^Week of .*1 trip,/)).toBeNull();
+  expect(screen.getAllByLabelText(/^Week of .*0 trips/)).toHaveLength(8);
+});
+
+test('a refocus while earnings are loading sends no second request', async () => {
+  const pending = deferredEarnings();
+  const loadEarnings = jest.fn(() => pending.promise);
+  const view = (focused: boolean) => (
+    <EarningsContainer
+      loadEarnings={loadEarnings}
+      showRiderHistory={false}
+      onOpenHistory={jest.fn()}
+      now={now}
+      focused={focused}
+    />
+  );
+  const { rerender } = await render(view(true));
+  await rerender(view(false));
+  await rerender(view(true));
+
+  expect(loadEarnings).toHaveBeenCalledTimes(1);
+  await act(() => pending.resolve(first));
+  expect(screen.getByLabelText(earnedLabel)).toBeOnTheScreen();
+});
+
+test('a refocus after a failed first load keeps the error and its retry button', async () => {
+  const pending = deferredEarnings();
+  const loadEarnings = jest
+    .fn(() => pending.promise)
+    .mockRejectedValueOnce(new ApiError(0, null));
+  const view = (focused: boolean) => (
+    <EarningsContainer
+      loadEarnings={loadEarnings}
+      showRiderHistory={false}
+      onOpenHistory={jest.fn()}
+      now={now}
+      focused={focused}
+    />
+  );
+  const { rerender } = await render(view(true));
+  expect(screen.getByText('Offline')).toBeOnTheScreen();
+  await rerender(view(false));
+
+  await rerender(view(true));
+
+  expect(loadEarnings).toHaveBeenCalledTimes(2);
+  expect(screen.getByText('Offline')).toBeOnTheScreen();
+  expect(retry()).toBeBusy();
+  await act(() => pending.resolve(first));
+  expect(screen.queryByText('Offline')).toBeNull();
+  expect(screen.getByLabelText(earnedLabel)).toBeOnTheScreen();
+});
+
+test('a refocus during a pull to refresh sends no second request', async () => {
+  const refreshed = deferredEarnings();
+  const loadEarnings = jest
+    .fn(() => refreshed.promise)
+    .mockResolvedValueOnce(first);
+  const view = (focused: boolean) => (
+    <EarningsContainer
+      loadEarnings={loadEarnings}
+      showRiderHistory={false}
+      onOpenHistory={jest.fn()}
+      now={now}
+      focused={focused}
+    />
+  );
+  const { rerender } = await render(view(true));
+  await pullToRefresh();
+  await rerender(view(false));
+  await rerender(view(true));
+
+  expect(loadEarnings).toHaveBeenCalledTimes(2);
+  await act(() => refreshed.resolve(first));
+});
+
+test.each([undefined, true])(
+  'mounting with focused=%s loads earnings once',
+  async focused => {
+    const loadEarnings = jest.fn(async () => first);
+    const view = (
+      <EarningsContainer
+        loadEarnings={loadEarnings}
+        showRiderHistory={false}
+        onOpenHistory={jest.fn()}
+        now={now}
+        focused={focused}
+      />
+    );
+    const { rerender } = await render(view);
+    await rerender(view);
+
+    expect(loadEarnings).toHaveBeenCalledTimes(1);
+  },
+);
+
 test('a refresh replaces an in-flight load and uses the new Phnom Penh date', async () => {
   const old = deferredEarnings();
   const loadEarnings = jest.fn(async () => empty).mockReturnValueOnce(old.promise);

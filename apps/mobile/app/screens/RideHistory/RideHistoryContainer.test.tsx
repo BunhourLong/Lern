@@ -363,6 +363,135 @@ test('ignores pull to refresh while another refresh is in flight', async () => {
   await act(() => page.resolve(first));
 });
 
+test('refreshes page one when its tab regains focus and keeps rows while it loads', async () => {
+  const refreshed = deferredPage();
+  const loadPage = jest
+    .fn()
+    .mockResolvedValueOnce(first)
+    .mockReturnValueOnce(refreshed.promise);
+  const view = (focused: boolean) => (
+    <RideHistoryContainer as="rider" loadPage={loadPage} focused={focused} />
+  );
+  const { rerender } = await render(view(true));
+  await rerender(view(true));
+  await rerender(view(false));
+  expect(loadPage).toHaveBeenCalledTimes(1);
+
+  await rerender(view(true));
+
+  expect(loadPage.mock.calls).toEqual([['rider'], ['rider']]);
+  expect(list().props.refreshControl.props.refreshing).toBe(true);
+  expect(rowText('Completed')).toBeOnTheScreen();
+  await act(() => refreshed.resolve(last));
+  expect(list().props.refreshControl.props.refreshing).toBe(false);
+  expect(rowText('Completed')).toBeNull();
+  expect(rowText('Cancelled')).toBeOnTheScreen();
+});
+
+test('a refocus while page one is loading sends no second request', async () => {
+  const page = deferredPage();
+  const loadPage = jest.fn(() => page.promise);
+  const view = (focused: boolean) => (
+    <RideHistoryContainer as="rider" loadPage={loadPage} focused={focused} />
+  );
+  const { rerender } = await render(view(true));
+  await rerender(view(false));
+  await rerender(view(true));
+
+  expect(loadPage).toHaveBeenCalledTimes(1);
+  await act(() => page.resolve(first));
+  expect(rowText('Completed')).toBeOnTheScreen();
+});
+
+test.each([
+  ['the first page failed', [new ApiError(0, null)]],
+  ['a refresh of an empty list failed', [empty, new ApiError(0, null)]],
+])(
+  'a refocus after %s retries and keeps the error panel',
+  async (_, outcomes) => {
+    const page = deferredPage();
+    const loadPage = jest.fn(() => page.promise);
+    for (const outcome of outcomes)
+      if (outcome instanceof Error) loadPage.mockRejectedValueOnce(outcome);
+      else loadPage.mockResolvedValueOnce(outcome);
+    const view = (focused: boolean) => (
+      <RideHistoryContainer as="rider" loadPage={loadPage} focused={focused} />
+    );
+    const { rerender } = await render(view(true));
+    if (outcomes.length > 1) await pullToRefresh();
+    expect(screen.getByText('Offline')).toBeOnTheScreen();
+    await rerender(view(false));
+
+    await rerender(view(true));
+
+    expect(loadPage).toHaveBeenCalledTimes(outcomes.length + 1);
+    expect(screen.getByText('Offline')).toBeOnTheScreen();
+    expect(retry()).toBeBusy();
+    await act(() => page.resolve(first));
+    expect(screen.queryByText('Offline')).toBeNull();
+    expect(rowText('Completed')).toBeOnTheScreen();
+  },
+);
+
+test('a refocus while page two loads refreshes once and drops the late page', async () => {
+  const pageTwo = deferredPage();
+  const refreshed = deferredPage();
+  const loadPage = jest
+    .fn()
+    .mockResolvedValueOnce(first)
+    .mockReturnValueOnce(pageTwo.promise)
+    .mockReturnValueOnce(refreshed.promise);
+  const view = (focused: boolean) => (
+    <RideHistoryContainer as="rider" loadPage={loadPage} focused={focused} />
+  );
+  const { rerender } = await render(view(true));
+  await reachListEnd();
+  await rerender(view(false));
+
+  await rerender(view(true));
+
+  expect(loadPage.mock.calls).toEqual([
+    ['rider'],
+    ['rider', 'page-2'],
+    ['rider'],
+  ]);
+  await act(() => refreshed.resolve({ items: [completed], nextCursor: null }));
+  await act(() => pageTwo.resolve(last));
+  expect(screen.getAllByLabelText(/Completed, Remork/)).toHaveLength(1);
+  expect(rowText('Cancelled')).toBeNull();
+});
+
+test('a refocus during a pull to refresh sends no second request', async () => {
+  const refreshed = deferredPage();
+  const loadPage = jest
+    .fn(() => refreshed.promise)
+    .mockResolvedValueOnce(first);
+  const view = (focused: boolean) => (
+    <RideHistoryContainer as="rider" loadPage={loadPage} focused={focused} />
+  );
+  const { rerender } = await render(view(true));
+  await pullToRefresh();
+  await rerender(view(false));
+  await rerender(view(true));
+
+  expect(loadPage).toHaveBeenCalledTimes(2);
+  await act(() => refreshed.resolve(first));
+});
+
+test.each([undefined, true])(
+  'mounting with focused=%s loads page one once',
+  async focused => {
+    const loadPage = jest.fn(async () => first);
+    const view = (
+      <RideHistoryContainer as="rider" loadPage={loadPage} focused={focused} />
+    );
+    const { rerender } = await render(view);
+    await rerender(view);
+
+    expect(loadPage).toHaveBeenCalledTimes(1);
+  },
+);
+
 test('a refresh ignores the old page and can request the same cursor after it settles', async () => {
   const oldPage = deferredPage();
   const loadPage = jest

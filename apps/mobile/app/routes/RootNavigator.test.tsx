@@ -172,6 +172,30 @@ test('opens rider history from Activity through the injected API', async () => {
   expect(screen.getByText('No rides yet')).toBeOnTheScreen();
 });
 
+test.each([
+  { role: 'rider' as const, middle: 'Activity', api: 'rideHistory' as const },
+  { role: 'driver' as const, middle: 'Earnings', api: 'earnings' as const },
+])(
+  'reloads $middle each time the $role returns to its tab',
+  async ({ role, middle, api }) => {
+    const { core, session, appConfig, navigator } = setup();
+    session.getState().signedIn(me(role));
+    appConfig.getState().setGate({ status: 'ok' });
+    await render(navigator);
+    const open = (name: string) =>
+      fireEvent.press(screen.getByRole('tab', { name }));
+
+    await open(middle);
+    expect(core.api[api]).toHaveBeenCalledTimes(1);
+    await open('Home');
+    await open(middle);
+    expect(core.api[api]).toHaveBeenCalledTimes(2);
+    await open('Account');
+    await open(middle);
+    expect(core.api[api]).toHaveBeenCalledTimes(3);
+  },
+);
+
 test('opens Your rides and Your trips from Earnings and a completed driver receipt', async () => {
   const { core, session, appConfig, navigator } = setup();
   const rideId = '00000000-0000-4000-8000-000000000001';

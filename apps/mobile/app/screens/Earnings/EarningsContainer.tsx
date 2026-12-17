@@ -5,6 +5,7 @@ import type {
 } from '@lern/contracts';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { Edge } from 'react-native-safe-area-context';
+import { useRefocus } from '../../hooks/use-refocus';
 import { type Api, ApiError } from '../../services/api.service';
 import EarningsScreen from './EarningsScreen';
 import { earningsRange, fillEarningsBuckets } from './earnings-range';
@@ -24,12 +25,14 @@ export default function EarningsContainer({
   onOpenHistory,
   edges,
   now = Date.now,
+  focused,
 }: {
   loadEarnings: Api['earnings'];
   showRiderHistory: boolean;
   onOpenHistory(as: RideHistoryQuery['as']): void;
   edges?: Edge[];
   now?: () => number;
+  focused?: boolean;
 }) {
   const [state, setState] = useState(initial);
   const current = useRef(initial);
@@ -74,6 +77,9 @@ export default function EarningsContainer({
   useEffect(() => {
     load(current.current.by, 'load');
   }, [load]);
+  useRefocus(focused, () => {
+    if (!current.current.pending) load(current.current.by, 'refresh');
+  });
 
   return (
     <EarningsScreen

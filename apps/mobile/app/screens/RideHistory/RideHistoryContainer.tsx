@@ -1,6 +1,7 @@
 import type { RideHistoryPage, RideHistoryQuery } from '@lern/contracts';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { Edge } from 'react-native-safe-area-context';
+import { useRefocus } from '../../hooks/use-refocus';
 import { type Api, ApiError } from '../../services/api.service';
 import RideHistoryScreen, { type PageError } from './RideHistoryScreen';
 
@@ -21,12 +22,14 @@ export default function RideHistoryContainer({
   edges,
   showTitle,
   onOpen,
+  focused,
 }: {
   as: RideHistoryQuery['as'];
   loadPage: Api['rideHistory'];
   edges?: Edge[];
   showTitle?: boolean;
   onOpen?(rideId: string): void;
+  focused?: boolean;
 }) {
   const [history, setHistory] = useState(initial);
   const current = useRef(initial);
@@ -69,6 +72,11 @@ export default function RideHistoryContainer({
       current.current = initial;
     };
   }, [loadFirst]);
+  useRefocus(focused, () => {
+    const { page, firstError } = current.current;
+    // While the error panel shows, a refocus is its retry button; a refresh would blank it.
+    loadFirst(firstError && !page?.items.length ? 'retry' : 'refresh');
+  });
 
   async function loadNext(retry = false) {
     const { page, first, firstError, more } = current.current;

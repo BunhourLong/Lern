@@ -4,6 +4,7 @@ import type { BottomTabBarProps } from '@react-navigation/bottom-tabs';
 import { createNativeBottomTabNavigator } from '@react-navigation/bottom-tabs/unstable';
 import { useIsFocused } from '@react-navigation/native';
 import { isLiquidGlassAvailable } from 'expo-glass-effect';
+import type { ReactNode } from 'react';
 import type { ImageSourcePropType } from 'react-native';
 import type { Edge } from 'react-native-safe-area-context';
 import { useInteraction } from '../hooks/use-interaction';
@@ -39,6 +40,11 @@ const screenEdges: Edge[] = ['top', 'left', 'right'];
 const renderTabBar = (props: BottomTabBarProps) => (
   <TabBar {...props} icons={icons} />
 );
+
+// Tab-level focus: hooks can't run in a Screen's children function.
+function TabScene({ render }: { render: (focused: boolean) => ReactNode }) {
+  return render(useIsFocused());
+}
 
 const tabs = isLiquidGlassAvailable()
   ? { kind: 'native' as const, ...createNativeBottomTabNavigator<TabParams>() }
@@ -76,7 +82,7 @@ export function RoleTabs({
   const names = tabsByRole[role];
   const interact = useInteraction();
   const listeners = { tabPress: interact };
-  const renderTab = (name: TabName) => {
+  const renderTab = (name: TabName, tabFocused: boolean) => {
     if (name === 'account')
       return (
         <SettingsContainer
@@ -108,6 +114,7 @@ export function RoleTabs({
           loadPage={loadRideHistory}
           edges={screenEdges}
           onOpen={onOpenReceipt}
+          focused={tabFocused}
         />
       );
     return (
@@ -116,6 +123,7 @@ export function RoleTabs({
         showRiderHistory={showRiderHistory}
         onOpenHistory={onOpenHistory}
         edges={screenEdges}
+        focused={tabFocused}
       />
     );
   };
@@ -133,7 +141,7 @@ export function RoleTabs({
               tabBarIcon: { type: 'image', source: icons[name] },
             }}
           >
-            {() => renderTab(name)}
+            {() => <TabScene render={on => renderTab(name, on)} />}
           </Screen>
         ))}
       </Navigator>
@@ -153,7 +161,7 @@ export function RoleTabs({
     >
       {names.map(name => (
         <Screen key={name} name={name} options={{ title: t(`tab.${name}`) }}>
-          {() => renderTab(name)}
+          {() => <TabScene render={on => renderTab(name, on)} />}
         </Screen>
       ))}
     </Navigator>

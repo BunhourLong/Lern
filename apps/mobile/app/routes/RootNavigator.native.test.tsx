@@ -30,6 +30,7 @@ function renderRiderTabs(
   debug: ReactNode = null,
   roles: ('rider' | 'driver')[] = ['rider'],
   earnings = jest.fn(async () => ({ buckets: [] })),
+  rideHistory = jest.fn(async () => ({ items: [], nextCursor: null })),
 ) {
   const session = createSessionStore();
   const appConfig = createAppConfigStore();
@@ -55,7 +56,7 @@ function renderRiderTabs(
         api: {
           requestOtp: jest.fn(),
           quote: jest.fn(),
-          rideHistory: jest.fn(async () => ({ items: [], nextCursor: null })),
+          rideHistory,
           earnings,
           receipt: jest.fn(),
           rate: jest.fn(),
@@ -182,3 +183,41 @@ test('opens driver Earnings when the native tabs host reports its selection', as
   expect(earnings).toHaveBeenCalledWith(expect.objectContaining({ by: 'day' }));
   expect(screen.getByRole('button', { name: 'Your trips' })).toBeOnTheScreen();
 });
+
+test.each([
+  { roles: ['rider' as const], middle: 'Activity' },
+  { roles: ['driver' as const], middle: 'Earnings' },
+])(
+  'reloads native $middle each time the user returns to its tab',
+  async ({ roles, middle }) => {
+    const earnings = jest.fn(async () => ({ buckets: [] }));
+    const rideHistory = jest.fn(async () => ({ items: [], nextCursor: null }));
+    await renderRiderTabs(null, roles, earnings, rideHistory);
+    const [host] = screen.container.queryAll(
+      node => node.type === 'RNSTabsHostIOS',
+    );
+    const select = (title: string) => {
+      const [tab] = screen.container.queryAll(
+        node => node.type === 'RNSTabsScreenIOS' && node.props.title === title,
+      );
+      return fireEvent(host, 'tabSelected', {
+        nativeEvent: {
+          selectedScreenKey: tab.props.screenKey,
+          provenance: 1,
+          actionOrigin: 'user',
+          isRepeated: false,
+          hasTriggeredSpecialEffect: false,
+        } satisfies TabSelectedEvent,
+      });
+    };
+    const load = () => (middle === 'Earnings' ? earnings : rideHistory);
+
+    // Native tabs mount every tab at launch, so the first visit is a refocus too.
+    expect(load()).toHaveBeenCalledTimes(1);
+    await select(middle);
+    expect(load()).toHaveBeenCalledTimes(2);
+    await select('Home');
+    await select(middle);
+    expect(load()).toHaveBeenCalledTimes(3);
+  },
+);
