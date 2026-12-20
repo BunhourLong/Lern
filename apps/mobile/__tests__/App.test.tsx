@@ -42,7 +42,12 @@ jest.mock('../app/boot/app-core', () => {
       decline: jest.fn(),
       step: jest.fn(),
       cancel: jest.fn(),
-      api: { requestOtp: jest.fn(), quote: jest.fn() },
+      api: {
+        requestOtp: jest.fn(),
+        quote: jest.fn(),
+        rideHistory: jest.fn(async () => ({ items: [], nextCursor: null })),
+        earnings: jest.fn(async () => ({ buckets: [] })),
+      },
       book: jest.fn(),
       queue: {
         pending: () => ({ steps: [], points: 0 }),
@@ -249,7 +254,6 @@ test('reveals only the most recently activated native cycle after layout', async
       0,
       revision,
     );
-
   } finally {
     subscription.mockRestore();
   }

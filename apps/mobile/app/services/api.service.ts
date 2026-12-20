@@ -10,6 +10,9 @@ import {
   type CreateQuote,
   type DriverProfile,
   driverProfileSchema,
+  type Earnings,
+  type EarningsQuery,
+  earningsSchema,
   IDEMPOTENCY_KEY_HEADER,
   type LocationPoint,
   type LocationResult,
@@ -22,7 +25,13 @@ import {
   offerSchema,
   type Quote,
   quoteSchema,
+  ratingSchema,
+  type Receipt,
+  receiptSchema,
   type Ride,
+  type RideHistoryPage,
+  type RideHistoryQuery,
+  rideHistoryPageSchema,
   rideSchema,
   tokenPairSchema,
 } from '@lern/contracts';
@@ -205,6 +214,30 @@ export function createApi(deps: ApiDeps) {
       send('GET', '/me/active-ride', activeRidesSchema),
     ride: (rideId: string): Promise<Ride> =>
       send('GET', `/rides/${encodeURIComponent(rideId)}`, rideSchema),
+    receipt: (rideId: string): Promise<Receipt> =>
+      send('GET', `/rides/${encodeURIComponent(rideId)}/receipt`, receiptSchema),
+    rate: (
+      rideId: string,
+      rating: { stars: number; comment?: string },
+      key = uuid(),
+    ) =>
+      send(
+        'POST',
+        `/rides/${encodeURIComponent(rideId)}/rating`,
+        ratingSchema,
+        {
+          body: rating,
+          key,
+        },
+      ),
+    rideHistory: (
+      as: RideHistoryQuery['as'],
+      cursor?: string,
+    ): Promise<RideHistoryPage> => {
+      const after =
+        cursor === undefined ? '' : `&cursor=${encodeURIComponent(cursor)}`;
+      return send('GET', `/rides?as=${as}${after}`, rideHistoryPageSchema);
+    },
     quote: (trip: CreateQuote): Promise<Quote> =>
       send('POST', '/quotes', quoteSchema, { body: trip, key: uuid() }),
     book: (quoteId: string, key = uuid()): Promise<Ride> =>
@@ -232,6 +265,12 @@ export function createApi(deps: ApiDeps) {
       send('POST', '/drivers/me', driverProfileSchema, { body: input, key }),
     profile: (): Promise<DriverProfile> =>
       send('GET', '/drivers/me', driverProfileSchema),
+    earnings: (query: EarningsQuery): Promise<Earnings> =>
+      send(
+        'GET',
+        `/drivers/me/earnings?by=${query.by}&from=${query.from}&to=${query.to}`,
+        earningsSchema,
+      ),
     setAvailability: (online: boolean, key = uuid()): Promise<Availability> =>
       send('PUT', '/drivers/me/availability', availabilitySchema, {
         body: { online },

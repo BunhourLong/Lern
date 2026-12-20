@@ -7,18 +7,20 @@ export function ListRow({
   title,
   subtitle,
   value,
+  chevron,
   onPress,
 }: {
   title: string;
   subtitle?: string;
   value?: string;
+  chevron?: boolean;
   onPress?(): void;
 }) {
   const styles = useStyles();
   const interact = useInteraction();
   const content = (
     <>
-      <View style={styles.details}>
+      <View style={[styles.details, chevron && styles.detailsBeside]}>
         <Text role="bodyStrong">{title}</Text>
         {subtitle ? (
           <Text role="caption" tone="muted">
@@ -27,6 +29,15 @@ export function ListRow({
         ) : null}
       </View>
       {value ? <NativeText style={styles.value}>{value}</NativeText> : null}
+      {chevron ? (
+        <NativeText
+          accessibilityElementsHidden
+          importantForAccessibility="no"
+          style={styles.chevron}
+        >
+          ›
+        </NativeText>
+      ) : null}
     </>
   );
 
@@ -55,12 +66,22 @@ const useStyles = makeStyles(t => ({
     paddingVertical: spacing.sm,
     paddingHorizontal: spacing.md,
     flexDirection: 'row',
+    flexWrap: 'wrap',
     alignItems: 'center',
     gap: spacing.sm,
     borderBottomWidth: StyleSheet.hairlineWidth,
     borderBottomColor: t.colors.border,
   },
   pressed: { opacity: opacity.pressed },
-  details: { flex: 1, gap: spacing.xs },
-  value: { ...type.body, color: t.colors.textMuted, flexShrink: 1 },
+  details: { flexGrow: 1, flexShrink: 1, flexBasis: 'auto', gap: spacing.xs },
+  // With a chevron the title shrinks and wraps beside it instead of pushing it to a new line.
+  detailsBeside: { flexBasis: 0 },
+  value: {
+    ...type.body,
+    color: t.colors.textMuted,
+    flexShrink: 1,
+    marginLeft: 'auto',
+    textAlign: 'right',
+  },
+  chevron: { ...type.body, color: t.colors.textMuted, flexShrink: 0 },
 }));

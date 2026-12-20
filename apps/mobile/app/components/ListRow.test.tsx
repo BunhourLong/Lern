@@ -1,6 +1,6 @@
 import { render, screen, userEvent } from '@testing-library/react-native';
 import { StyleSheet } from 'react-native';
-import type { PressableProps } from 'react-native';
+import type { PressableProps, StyleProp, ViewStyle } from 'react-native';
 import { opacity, themes, touch, type } from '@theme';
 import { InteractionContext } from '../hooks/use-interaction';
 import { ListRow } from './ListRow';
@@ -62,6 +62,15 @@ test('lets the title and value wrap and the row grow beyond its minimum height',
   expect(style).not.toHaveProperty('height');
 });
 
+test('right-aligns the value even when the value wraps below the title', async () => {
+  await render(<ListRow title="Booking fee" value="12,000 ៛" />);
+
+  expect(screen.getByText('12,000 ៛')).toHaveStyle({
+    marginLeft: 'auto',
+    textAlign: 'right',
+  });
+});
+
 test.each([
   { title: 'Cash', value: undefined, name: 'Cash' },
   { title: 'Title', value: 'value', name: 'Title, value' },
@@ -103,6 +112,46 @@ test('reads a plain row as one item and only renders the title if it is the only
   const title = screen.getByText('Ride');
   expect(screen.getAllByRole('text')).toEqual([title]);
   expect(StyleSheet.flatten(title.props.style)).toMatchObject(type.bodyStrong);
+});
+
+type TestNode = {
+  props: { style?: StyleProp<ViewStyle> };
+  parent: TestNode | null;
+};
+
+// The details View is the nearest ancestor of the title that grows.
+const detailsStyle = (title: string) => {
+  let node: TestNode | null = screen.getByText(title);
+  while (node && StyleSheet.flatten(node.props.style)?.flexGrow !== 1) {
+    node = node.parent;
+  }
+  return StyleSheet.flatten(node?.props.style);
+};
+
+test('keeps a chevron beside the title, hidden from the button name', async () => {
+  await render(<ListRow title="ទំព័រដើម" chevron onPress={jest.fn()} />);
+  expect(screen.getByRole('button', { name: 'ទំព័រដើម' })).toHaveProp(
+    'accessibilityLabel',
+    'ទំព័រដើម',
+  );
+  const chevron = screen.getByText('›', { includeHiddenElements: true });
+  expect(chevron).toHaveProp('accessibilityElementsHidden', true);
+  expect(StyleSheet.flatten(chevron.props.style)).toMatchObject({
+    ...type.body,
+    color: themes.light.textMuted,
+    flexShrink: 0,
+  });
+  expect(detailsStyle('ទំព័រដើម')).toMatchObject({
+    flexGrow: 1,
+    flexShrink: 1,
+    flexBasis: 0,
+  });
+});
+
+test('renders no chevron and keeps the title basis auto without one', async () => {
+  await render(<ListRow title="Estimated fare" onPress={jest.fn()} />);
+  expect(screen.queryByText('›')).toBeNull();
+  expect(detailsStyle('Estimated fare')).toHaveProperty('flexBasis', 'auto');
 });
 
 test('does not run the row action when the session locks on activation', async () => {

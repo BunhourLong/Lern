@@ -1,19 +1,24 @@
+import type { RideHistoryQuery } from '@lern/contracts';
 import { createBottomTabNavigator } from '@react-navigation/bottom-tabs';
 import type { BottomTabBarProps } from '@react-navigation/bottom-tabs';
 import { createNativeBottomTabNavigator } from '@react-navigation/bottom-tabs/unstable';
 import { useIsFocused } from '@react-navigation/native';
 import { isLiquidGlassAvailable } from 'expo-glass-effect';
+import type { ReactNode } from 'react';
 import type { ImageSourcePropType } from 'react-native';
 import type { Edge } from 'react-native-safe-area-context';
 import { useInteraction } from '../hooks/use-interaction';
 import { useT } from '../i18n';
 import DriverStatusContainer from '../screens/DriverStatus/DriverStatusContainer';
 import type { DriverStatusActions } from '../screens/DriverStatus/DriverStatusContainer';
+import EarningsContainer from '../screens/Earnings/EarningsContainer';
 import RiderBookingContainer, {
   type RiderBookingActions,
 } from '../screens/RiderBooking/RiderBookingContainer';
-import RouteMessageContainer from '../screens/RouteMessage/RouteMessageContainer';
-import RouteMessageScreen from '../screens/RouteMessage/RouteMessageScreen';
+import RideHistoryContainer from '../screens/RideHistory/RideHistoryContainer';
+import SettingsContainer from '../screens/Settings/SettingsContainer';
+import type { SettingsActions } from '../screens/Settings/SettingsContainer';
+import type { Api } from '../services/api.service';
 import { TabBar } from './TabBar';
 
 type Role = 'rider' | 'driver';
@@ -36,47 +41,54 @@ const renderTabBar = (props: BottomTabBarProps) => (
   <TabBar {...props} icons={icons} />
 );
 
+// Tab-level focus: hooks can't run in a Screen's children function.
+function TabScene({ render }: { render: (focused: boolean) => ReactNode }) {
+  return render(useIsFocused());
+}
+
 const tabs = isLiquidGlassAvailable()
   ? { kind: 'native' as const, ...createNativeBottomTabNavigator<TabParams>() }
   : { kind: 'custom' as const, ...createBottomTabNavigator<TabParams>() };
 
 export function RoleTabs({
   role,
+  loadRideHistory,
+  loadEarnings,
+  showRiderHistory,
+  onOpenHistory,
   driverStatus,
   riderBooking,
   onOpenRideMap,
+  settings,
   onApply,
+  onOpenReceipt,
   onDebug,
-  onEnroll,
 }: {
   role: Role;
+  loadRideHistory: Api['rideHistory'];
+  loadEarnings: Api['earnings'];
+  showRiderHistory: boolean;
+  onOpenHistory: (as: RideHistoryQuery['as']) => void;
   driverStatus: DriverStatusActions;
   riderBooking: Omit<RiderBookingActions, 'onOpenMap'>;
   onOpenRideMap?: () => void;
+  settings: SettingsActions;
   onApply: () => void;
+  onOpenReceipt: (rideId: string) => void;
   onDebug?: () => void;
-  onEnroll?: () => void;
 }) {
   const t = useT();
   const focused = useIsFocused();
   const names = tabsByRole[role];
   const interact = useInteraction();
   const listeners = { tabPress: interact };
-  const renderTab = (name: TabName) => {
+  const renderTab = (name: TabName, tabFocused: boolean) => {
     if (name === 'account')
       return (
-        <RouteMessageScreen
+        <SettingsContainer
+          {...settings}
           edges={screenEdges}
-          title={t('tab.account')}
-          body={onEnroll ? undefined : t('pin.enabled')}
-          primaryAction={
-            role === 'rider'
-              ? { label: t('driverApply.title'), onPress: onApply }
-              : undefined
-          }
-          secondaryAction={
-            onEnroll && { label: t('pin.title.enroll'), onPress: onEnroll }
-          }
+          onApply={role === 'rider' ? onApply : undefined}
         />
       );
     if (name === 'home')
@@ -95,7 +107,25 @@ export function RoleTabs({
           edges={screenEdges}
         />
       );
-    return <RouteMessageContainer route={name} edges={screenEdges} />;
+    if (name === 'activity')
+      return (
+        <RideHistoryContainer
+          as="rider"
+          loadPage={loadRideHistory}
+          edges={screenEdges}
+          onOpen={onOpenReceipt}
+          focused={tabFocused}
+        />
+      );
+    return (
+      <EarningsContainer
+        loadEarnings={loadEarnings}
+        showRiderHistory={showRiderHistory}
+        onOpenHistory={onOpenHistory}
+        edges={screenEdges}
+        focused={tabFocused}
+      />
+    );
   };
 
   if (tabs.kind === 'native') {
@@ -111,7 +141,7 @@ export function RoleTabs({
               tabBarIcon: { type: 'image', source: icons[name] },
             }}
           >
-            {() => renderTab(name)}
+            {() => <TabScene render={on => renderTab(name, on)} />}
           </Screen>
         ))}
       </Navigator>
@@ -131,7 +161,7 @@ export function RoleTabs({
     >
       {names.map(name => (
         <Screen key={name} name={name} options={{ title: t(`tab.${name}`) }}>
-          {() => renderTab(name)}
+          {() => <TabScene render={on => renderTab(name, on)} />}
         </Screen>
       ))}
     </Navigator>

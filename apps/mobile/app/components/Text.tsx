@@ -7,8 +7,9 @@ export function Text({
   tone = 'default',
   centered = false,
   accessibilityRole,
+  style,
   ...props
-}: Omit<TextProps, 'style' | 'role'> & {
+}: Omit<TextProps, 'role'> & {
   role?: keyof typeof type;
   tone?: 'default' | 'muted' | 'danger' | 'primary';
   centered?: boolean;
@@ -18,7 +19,7 @@ export function Text({
     <NativeText
       {...props}
       accessibilityRole={role === 'title' ? 'header' : accessibilityRole}
-      style={[styles[role], styles[tone], centered && styles.centered]}
+      style={[styles[role], styles[tone], centered && styles.centered, style]}
     />
   );
 }

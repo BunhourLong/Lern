@@ -18,6 +18,8 @@ import DriverApplyContainer from '../screens/DriverApply/DriverApplyContainer';
 import LoginContainer from '../screens/Login/LoginContainer';
 import OtpContainer from '../screens/Otp/OtpContainer';
 import type { DriverStatusActions } from '../screens/DriverStatus/DriverStatusContainer';
+import ReceiptContainer from '../screens/Receipt/ReceiptContainer';
+import RideHistoryContainer from '../screens/RideHistory/RideHistoryContainer';
 import type { RiderBookingActions } from '../screens/RiderBooking/RiderBookingContainer';
 import RiderRideMapContainer from '../screens/RiderRideMap/RiderRideMapContainer';
 import RouteMessageContainer from '../screens/RouteMessage/RouteMessageContainer';
@@ -54,8 +56,12 @@ type Props = Pick<
         | 'driverMode'
         | 'connection'
         | 'activeRide'
+        | 'language'
       >;
-      api: Pick<Core['api'], 'requestOtp' | 'quote'>;
+      api: Pick<
+        Core['api'],
+        'requestOtp' | 'quote' | 'rideHistory' | 'receipt' | 'rate' | 'earnings'
+      >;
       signIn: Core['signIn'];
       becomeDriver: Core['becomeDriver'];
     };
@@ -78,7 +84,6 @@ export function RootNavigator({
   const route = rootRoute(session, gate);
   const signedIn = route === 'rider' || route === 'driver';
   const locked = useStore(core.stores.security, state => state.locked);
-  const enabled = useStore(core.stores.security, state => state.enabled);
   const protectedRoutes = signedIn && !locked;
   const pendingAction = useRef<(() => void) | undefined>(undefined);
   const navigationRef = useNavigationContainerRef<RootStackParams>();
@@ -203,6 +208,14 @@ export function RootNavigator({
                     cancel: core.cancel,
                     getCurrentLocation,
                   }}
+                  loadRideHistory={core.api.rideHistory}
+                  loadEarnings={core.api.earnings}
+                  showRiderHistory={
+                    session.me?.roles.includes('rider') ?? false
+                  }
+                  onOpenHistory={as =>
+                    navigation.navigate('RideHistory', { as })
+                  }
                   driverStatus={{
                     driverMode: core.stores.driverMode,
                     connection: core.stores.connection,
@@ -219,9 +232,16 @@ export function RootNavigator({
                     refreshLocationPermission,
                   }}
                   onOpenRideMap={() => navigation.navigate('RiderRideMap')}
+                  settings={{
+                    language: core.stores.language,
+                    security: core.stores.security,
+                    signOut: core.signOut,
+                    onEnroll: () => navigation.navigate('EnrollPin'),
+                    onDisableLock: () => navigation.navigate('DisablePin'),
+                  }}
                   onApply={() => navigation.navigate('DriverApply')}
-                  onEnroll={
-                    enabled ? undefined : () => navigation.navigate('EnrollPin')
+                  onOpenReceipt={rideId =>
+                    navigation.navigate('Receipt', { rideId })
                   }
                   onDebug={
                     showDebug
@@ -256,11 +276,56 @@ export function RootNavigator({
             >
               {() => <DriverApplyContainer becomeDriver={core.becomeDriver} />}
             </Stack.Screen>
+            <Stack.Screen
+              name="Receipt"
+              options={{
+                headerShown: true,
+                title: t('receipt.title'),
+                headerBackTitle: t('route.back'),
+              }}
+            >
+              {({ route: { params } }) => (
+                <ReceiptContainer
+                  rideId={params.rideId}
+                  loadReceipt={core.api.receipt}
+                  rate={core.api.rate}
+                  appConfig={core.stores.appConfig}
+                />
+              )}
+            </Stack.Screen>
+            <Stack.Screen
+              name="RideHistory"
+              options={({ route: { params } }) => ({
+                headerShown: true,
+                title: t(`rideHistory.title.${params.as}`),
+                headerBackTitle: t('route.back'),
+              })}
+            >
+              {({ route: { params }, navigation }) => (
+                <RideHistoryContainer
+                  as={params.as}
+                  loadPage={core.api.rideHistory}
+                  edges={['left', 'right', 'bottom']}
+                  showTitle={false}
+                  onOpen={rideId => navigation.navigate('Receipt', { rideId })}
+                />
+              )}
+            </Stack.Screen>
             <Stack.Screen name="EnrollPin">
               {({ navigation }) => (
                 <AppPinContainer
                   core={core}
                   mode="enroll"
+                  onCancel={navigation.goBack}
+                  onSuccess={navigation.goBack}
+                />
+              )}
+            </Stack.Screen>
+            <Stack.Screen name="DisablePin">
+              {({ navigation }) => (
+                <AppPinContainer
+                  core={core}
+                  mode="disable"
                   onCancel={navigation.goBack}
                   onSuccess={navigation.goBack}
                 />
@@ -316,10 +381,7 @@ export function RootNavigator({
           <Stack.Group>
             <Stack.Screen name={route}>
               {() => (
-                <RouteMessageContainer
-                  route={route}
-                  storeUrl={storeUrl}
-                />
+                <RouteMessageContainer route={route} storeUrl={storeUrl} />
               )}
             </Stack.Screen>
           </Stack.Group>

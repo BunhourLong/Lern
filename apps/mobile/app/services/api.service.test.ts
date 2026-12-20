@@ -1,6 +1,8 @@
 import {
+  type Earnings,
   IDEMPOTENCY_KEY_HEADER,
   idempotencyKeySchema,
+  type Receipt,
   type Ride,
 } from '@lern/contracts';
 import { ApiError, createApi } from './api.service';
@@ -126,6 +128,162 @@ it('registers this phone for pushes, with a key, and accepts the empty 204', asy
   expect(
     idempotencyKeySchema.safeParse(s.calls[1].headers[IDEMPOTENCY_KEY_HEADER]).success,
   ).toBe(true);
+});
+
+it('gets authenticated ride history for either role and URL-encodes the cursor', async () => {
+  const cursor = 'before+this/ride=&';
+  const first = {
+    items: [
+      { ...ride, status: 'completed', createdAt: '2026-11-20T17:00:00.000Z' },
+    ],
+    nextCursor: cursor,
+  };
+  const last = { items: [], nextCursor: null };
+  const s = server(
+    { status: 200, body: tokens(1) },
+    { status: 200, body: first },
+    { status: 200, body: last },
+    { status: 200, body: last },
+  );
+  const { api: client } = api(s);
+  await client.verifyOtp('+85512345678', '000000');
+
+  await expect(client.rideHistory('rider')).resolves.toEqual(first);
+  await expect(client.rideHistory('rider', cursor)).resolves.toEqual(last);
+  await expect(client.rideHistory('driver')).resolves.toEqual(last);
+  expect(
+    s.calls.slice(1).map(({ method, path, headers }) => [
+      method,
+      path,
+      headers.authorization,
+    ]),
+  ).toEqual([
+    ['GET', '/rides?as=rider', 'Bearer access-1'],
+    [
+      'GET',
+      '/rides?as=rider&cursor=before%2Bthis%2Fride%3D%26',
+      'Bearer access-1',
+    ],
+    ['GET', '/rides?as=driver', 'Bearer access-1'],
+  ]);
+});
+
+it('rejects a ride history item without its timestamp', async () => {
+  const s = server({ status: 200, body: { items: [ride], nextCursor: null } });
+  const { api: client } = api(s);
+
+  await expect(client.rideHistory('rider')).rejects.toMatchObject({
+    status: 200,
+    body: { error: 'BAD_RESPONSE' },
+  });
+});
+
+it('gets and validates authenticated earnings for the given period and dates', async () => {
+  const fare = { amountMinor: 30000, currency: 'KHR' } as const;
+  const earnings: Earnings = {
+    buckets: [
+      {
+        start: '2026-11-16',
+        rides: 1,
+        fare,
+        commission: { ...fare, amountMinor: 5100 },
+        earnings: { ...fare, amountMinor: 24900 },
+      },
+    ],
+  };
+  const s = server(
+    { status: 200, body: tokens(1) },
+    { status: 200, body: earnings },
+    { status: 200, body: { buckets: [{ ...earnings.buckets[0], rides: -1 }] } },
+  );
+  const { api: client } = api(s);
+  await client.verifyOtp('+85512345678', '000000');
+
+  expect(client).toHaveProperty('earnings', expect.any(Function));
+  const query = { by: 'week', from: '2026-09-28', to: '2026-11-21' } as const;
+  await expect(client.earnings(query)).resolves.toEqual(earnings);
+  expect(s.calls[1]).toMatchObject({
+    method: 'GET',
+    path: '/drivers/me/earnings?by=week&from=2026-09-28&to=2026-11-21',
+    headers: { authorization: 'Bearer access-1' },
+  });
+  await expect(client.earnings(query)).rejects.toMatchObject({
+    status: 200,
+    body: { error: 'BAD_RESPONSE' },
+  });
+});
+
+it('gets and validates an authenticated receipt with an encoded ride id', async () => {
+  const receipt: Receipt = {
+    rideId: ride.id,
+    vehicleType: ride.vehicleType,
+    pickup: ride.pickup,
+    dropoff: ride.dropoff,
+    completedAt: '2026-11-20T17:00:00.000Z',
+    distanceM: 3449,
+    durationS: 720,
+    surgeBp: 10_000,
+    lines: {
+      trip: ride.fare,
+      surge: { amountMinor: 0, currency: 'KHR' },
+      bookingFee: { amountMinor: 1000, currency: 'KHR' },
+    },
+    total: { amountMinor: 5000, currency: 'KHR' },
+    driver: null,
+  };
+  const s = server(
+    { status: 200, body: tokens(1) },
+    { status: 200, body: receipt },
+    { status: 200, body: { ...receipt, distanceM: -1 } },
+  );
+  const { api: client } = api(s);
+  await client.verifyOtp('+85512345678', '000000');
+
+  await expect(client.receipt('ride/id?')).resolves.toEqual(receipt);
+  expect(s.calls[1]).toMatchObject({
+    method: 'GET',
+    path: '/rides/ride%2Fid%3F/receipt',
+    headers: { authorization: 'Bearer access-1' },
+  });
+  await expect(client.receipt(ride.id)).rejects.toMatchObject({
+    status: 200,
+    body: { error: 'BAD_RESPONSE' },
+  });
+});
+
+it('posts a rating to the encoded ride URL with a fresh key per submission', async () => {
+  const body = { stars: 4, comment: 'Smooth ride!' };
+  const rating = { rideId: ride.id, ...body };
+  const conflict = { code: 'ALREADY_RATED' };
+  const s = server(
+    { status: 200, body: tokens(1) },
+    { status: 201, body: rating },
+    { status: 409, body: conflict },
+  );
+  const { api: client } = api(s);
+  await client.verifyOtp('+85512345678', '000000');
+
+  expect(client).toHaveProperty('rate', expect.any(Function));
+  await expect(client.rate('ride/id?', body)).resolves.toEqual(rating);
+  await expect(client.rate('ride/id?', body)).rejects.toMatchObject({
+    status: 409,
+    body: conflict,
+  });
+  for (const call of s.calls.slice(1)) {
+    expect(call).toMatchObject({
+      method: 'POST',
+      path: '/rides/ride%2Fid%3F/rating',
+      headers: { authorization: 'Bearer access-1' },
+      body,
+    });
+    expect(
+      idempotencyKeySchema.safeParse(call.headers[IDEMPOTENCY_KEY_HEADER])
+        .success,
+    ).toBe(true);
+  }
+  expect(s.calls[1].headers[IDEMPOTENCY_KEY_HEADER]).not.toBe(
+    s.calls[2].headers[IDEMPOTENCY_KEY_HEADER],
+  );
 });
 
 it('posts the driver application with a key and validates the returned profile', async () => {
