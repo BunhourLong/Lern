@@ -27,3 +27,15 @@ export const driverVerificationAttemptSchema = z.object({
   createdAt: z.iso.datetime(),
 });
 export type DriverVerificationAttempt = z.infer<typeof driverVerificationAttemptSchema>;
+
+// What a driver uploads to an open attempt: PUT /drivers/me/verification/:id/media/:slot with the raw bytes. The server
+// checks the bytes themselves, never only the declared Content-Type. A cap counts real bytes; MiB = 1024 * 1024.
+export const verificationMediaSlotSchema = z.enum(['national_id', 'driving_licence', 'selfie_video']);
+export type VerificationMediaSlot = z.infer<typeof verificationMediaSlotSchema>;
+const MIB = 1024 * 1024;
+const PHOTO = { types: ['image/jpeg', 'image/png', 'image/webp'], maxBytes: 5 * MIB } as const;
+export const VERIFICATION_MEDIA_RULES: Record<VerificationMediaSlot, { types: readonly string[]; maxBytes: number }> = {
+  national_id: PHOTO,
+  driving_licence: PHOTO,
+  selfie_video: { types: ['video/mp4', 'video/quicktime'], maxBytes: 15 * MIB },
+};
