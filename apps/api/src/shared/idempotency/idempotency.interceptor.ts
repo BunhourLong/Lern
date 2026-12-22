@@ -28,7 +28,7 @@ type Req = {
 type Id = [scope: string, key: string];
 type Row = { request_hash: Buffer; response: Buffer | null };
 type Schema = { parse(value: unknown): unknown };
-type Ctx = { id: Id; requestHash: Buffer; responseKey: Buffer; validate?: (value: unknown) => unknown; handled: boolean };
+type Ctx = { id: Id; material: string; requestHash: Buffer; responseKey: Buffer; validate?: (value: unknown) => unknown; handled: boolean };
 
 // nestjs-zod 5 keeps @ZodSerializerDto under this key without exporting it
 const SERIALIZER_DTO = 'ZOD_SERIALIZER_DTO_OPTIONS';
@@ -132,6 +132,16 @@ export async function runIdempotentTx<T>(
   return value;
 }
 
+// A raw body (an upload) is not in req.body, so the material can't see it: the route binds its digest once it has read
+// it, before peekIdempotentReplay or runIdempotentTx. Then the same key with other bytes is a 422, never a replay.
+export function bindIdempotentBody(digest: string): void {
+  const ctx = storage.getStore();
+  if (!ctx) return;
+  const material = JSON.stringify([ctx.material, digest]);
+  ctx.requestHash = derive('request', material);
+  ctx.responseKey = derive('response', material);
+}
+
 // For a route with slow outside calls before its transaction (POST /quotes: OSRM, Redis): a stored response answers
 // without them. A miss changes nothing; runIdempotentTx still decides.
 export async function peekIdempotentReplay<T>(db: DataSource): Promise<{ hit: true; value: T } | { hit: false }> {
@@ -164,6 +174,7 @@ export class IdempotencyInterceptor implements NestInterceptor {
     const schema = dto && ('schema' in dto ? dto.schema : dto);
     const ctx: Ctx = {
       id,
+      material,
       requestHash: derive('request', material),
       responseKey: derive('response', material),
       // The stored response is what the serializer would send: unknown fields stripped, a bad shape refused before commit

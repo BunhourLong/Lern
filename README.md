@@ -68,6 +68,7 @@ pnpm sim                                    # optional: simulated riders and dri
 For the API, migrations and stats, set `NODE_ENV=development` in your local `apps/api/.env`.
 Only `development` and `test` allow dev providers, insecure admin cookies or HTTP Duo callbacks.
 The simulator needs the API running with `OTP_PROVIDER=dev KYC_PROVIDER=dev`. Use `KYC_PROVIDER=manual` for staff review.
+Driver verification captures need `MEDIA_STORE_PROVIDER=local` and an absolute `MEDIA_LOCAL_DIR` outside the repo (both in `.env.example`). Only `development` and `test` allow `local`; elsewhere use `s3` with the `S3_*` keys.
 
 `pnpm test` runs the unit tests. `pnpm test:integration` runs against real Postgres and Redis in Testcontainers.
 

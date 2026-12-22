@@ -8,6 +8,18 @@ const valid = {
   PUSH_PROVIDER: 'dev',
   KYC_PROVIDER: 'manual',
   JWT_SECRET: 'a-test-secret-that-is-32-chars-long',
+  MEDIA_STORE_PROVIDER: 'local',
+  MEDIA_LOCAL_DIR: '/var/lern/media',
+};
+
+const s3 = {
+  MEDIA_STORE_PROVIDER: 's3',
+  MEDIA_LOCAL_DIR: undefined,
+  S3_ENDPOINT: 'https://account.r2.cloudflarestorage.com',
+  S3_REGION: 'auto',
+  S3_BUCKET: 'lern-verification',
+  S3_ACCESS_KEY_ID: 'fixture-key-id',
+  S3_SECRET_ACCESS_KEY: 'fixture-s3cret',
 };
 
 const nonLocal = {
@@ -17,6 +29,7 @@ const nonLocal = {
   TELEGRAM_GATEWAY_TOKEN: 'fixture',
   PUSH_PROVIDER: 'fcm',
   FIREBASE_SERVICE_ACCOUNT_PATH: '/fixture.json',
+  ...s3,
 };
 
 const providers = ['OTP_PROVIDER', 'PUSH_PROVIDER', 'KYC_PROVIDER', 'STAFF_MFA_PROVIDER'];
@@ -70,6 +83,54 @@ it('returns typed config with defaults for a valid env', () => {
     KHR_PER_USD: 4000,
     ADMIN_ENABLED: false,
     ADMIN_COOKIE_SECURE: true,
+    S3_FORCE_PATH_STYLE: true,
+    MEDIA_PURGE_INTERVAL_MS: 3600000,
+  });
+});
+
+describe('verification media store', () => {
+  it('has no default provider, so no deploy keeps identity captures on a local disk by accident', () => {
+    expect(() => parseEnv({ ...valid, MEDIA_STORE_PROVIDER: undefined })).toThrow(/MEDIA_STORE_PROVIDER/);
+    expect(() => parseEnv({ ...valid, MEDIA_STORE_PROVIDER: 'disk' })).toThrow(/MEDIA_STORE_PROVIDER/);
+  });
+
+  it('needs an absolute MEDIA_LOCAL_DIR for local', () => {
+    expect(() => parseEnv({ ...valid, MEDIA_LOCAL_DIR: undefined })).toThrow(/MEDIA_LOCAL_DIR/);
+    expect(() => parseEnv({ ...valid, MEDIA_LOCAL_DIR: 'tmp/media' })).toThrow(/MEDIA_LOCAL_DIR/);
+  });
+
+  it.each([undefined, 'production', 'staging', 'Test'])('refuses local with NODE_ENV=%s', (NODE_ENV) => {
+    expect(() => parseEnv({ ...nonLocal, NODE_ENV, MEDIA_STORE_PROVIDER: 'local', MEDIA_LOCAL_DIR: '/var/lern/media' })).toThrow(
+      /MEDIA_STORE_PROVIDER/,
+    );
+  });
+
+  it('accepts s3 with its five keys, path-style by default, in production', () => {
+    expect(parseEnv(nonLocal)).toMatchObject({ ...s3, MEDIA_LOCAL_DIR: undefined, S3_FORCE_PATH_STYLE: true });
+    expect(parseEnv({ ...nonLocal, S3_FORCE_PATH_STYLE: 'false' }).S3_FORCE_PATH_STYLE).toBe(false);
+  });
+
+  it('requires each s3 key, naming only the missing one and never echoing the secret', () => {
+    const keys = ['S3_ENDPOINT', 'S3_REGION', 'S3_BUCKET', 'S3_ACCESS_KEY_ID', 'S3_SECRET_ACCESS_KEY'];
+    for (const key of keys) {
+      const run = () => parseEnv({ ...valid, ...s3, [key]: undefined });
+      expect(run).toThrow(new RegExp(key));
+      for (const other of keys.filter((k) => k !== key)) expect(run).not.toThrow(new RegExp(`${other}\\b`));
+    }
+    const run = () => parseEnv({ ...valid, ...s3, S3_BUCKET: 'Bad/Bucket' });
+    expect(run).toThrow(/S3_BUCKET/);
+    expect(run).not.toThrow(/fixture-s3cret/);
+  });
+
+  it('needs an https S3_ENDPOINT outside development and test', () => {
+    const http = { S3_ENDPOINT: 'http://127.0.0.1:9000' };
+    expect(parseEnv({ ...valid, ...s3, ...http }).S3_ENDPOINT).toBe(http.S3_ENDPOINT);
+    expect(() => parseEnv({ ...nonLocal, ...http })).toThrow(/S3_ENDPOINT/);
+  });
+
+  it('runs the purge sweep hourly unless set, and 0 turns it off', () => {
+    expect(parseEnv({ ...valid, MEDIA_PURGE_INTERVAL_MS: '0' }).MEDIA_PURGE_INTERVAL_MS).toBe(0);
+    expect(() => parseEnv({ ...valid, MEDIA_PURGE_INTERVAL_MS: '-1' })).toThrow(/MEDIA_PURGE_INTERVAL_MS/);
   });
 });
 
