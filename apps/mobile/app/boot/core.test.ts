@@ -7,6 +7,7 @@ import {
 import type { io } from 'socket.io-client';
 import { rootRoute } from '../routes/root-route';
 import { ApiError } from '../services/api.service';
+import type { CaptureFiles } from '../services/capture-files.service';
 import type { PushNative } from '../services/push.service';
 import type { KeyValueStore, SecretStore } from '../services/storage.service';
 import { createCore } from './core';
@@ -108,6 +109,27 @@ function fakePush(overrides: Partial<PushNative> = {}) {
   };
   return { native, messages, opened, unsubscribeOpen };
 }
+// The phone's capture folder, in memory
+function fakeCaptures() {
+  const disk = new Map<string, string>();
+  const files: CaptureFiles = {
+    readManifest: () => disk.get('manifest'),
+    writeManifest: json => {
+      disk.set('manifest', json);
+    },
+    keep: slot => {
+      disk.set(slot, 'bytes');
+    },
+    size: slot => disk.get(slot)?.length ?? 0,
+    remove: slot => {
+      disk.delete(slot);
+    },
+    discard: () => undefined,
+    wipe: () => disk.clear(),
+    upload: jest.fn(async () => ({ status: 204, text: '' })),
+  };
+  return { disk, files };
+}
 function deps(
   s: ReturnType<typeof server>,
   f: ReturnType<typeof fakeIo>,
@@ -147,7 +169,10 @@ function deps(
       storedPin = undefined;
     },
   };
+  const { disk, files: captures } = fakeCaptures();
   return {
+    captures,
+    disk,
     baseUrl: 'http://api.test',
     fetch: s.fetch,
     io: f.io,
@@ -215,8 +240,9 @@ it.each([201, 409])(
 
     await core.becomeDriver(driverApplication);
 
-    expect(s.calls.slice(-3)).toEqual([
+    expect(s.calls.slice(-4)).toEqual([
       'POST /drivers/me',
+      'POST /auth/refresh', // the new driver role travels in the access token
       'GET /me',
       'GET /drivers/me',
     ]);
@@ -2324,5 +2350,215 @@ it('forwards a rider cancellation retry key and still generates a default key fo
   });
   expect(calls[1][1]?.headers).not.toMatchObject({
     [IDEMPOTENCY_KEY_HEADER]: key,
+  });
+});
+
+describe('identity check', () => {
+  const attempt = {
+    id: '00000000-0000-4000-8000-0000000000a1',
+    provider: 'manual',
+    status: 'pending_capture',
+    livenessPrompt: { gesture: 'blink', digits: '0123' },
+    expiresAt: '2026-12-23T01:00:00.000Z',
+    decisionReason: null,
+    createdAt: '2026-12-23T00:00:00.000Z',
+  };
+  const getAttempt = 'GET /drivers/me/verification';
+  const pendingRoutes = (extra: Routes = {}) =>
+    routes({
+      'GET /drivers/me': () => ({ status: 200, body: pendingProfile }),
+      [getAttempt]: () => ({ status: 200, body: attempt }),
+      'POST /auth/logout': () => ({ status: 204 }),
+      ...extra,
+    });
+  const saved = (userId = me.id) =>
+    JSON.stringify({
+      userId,
+      savedAt: Date.now(),
+      attempt,
+      slots: {
+        national_id: { type: 'image/jpeg', key: 'key-1', uploaded: false },
+      },
+    });
+  const withCapture = (d: ReturnType<typeof deps>, userId = me.id) => {
+    d.disk.set('manifest', saved(userId));
+    d.disk.set('national_id', 'bytes');
+  };
+  const signedInPending = async (s = server(pendingRoutes())) => {
+    const f = fakeIo();
+    const d = deps(s, f, pair.refreshToken);
+    const core = createCore(d);
+    await core.boot();
+    withCapture(d);
+    return { s, f, d, core };
+  };
+  const cached = (d: ReturnType<typeof deps>) =>
+    d.kv.set(
+      'session-cache.v1',
+      JSON.stringify({ me, verification: 'pending' }),
+    );
+
+  it('loads the saved captures at an offline boot from the cached session', async () => {
+    const s = server({});
+    s.state.offline = true;
+    const d = deps(s, fakeIo(), pair.refreshToken, () => new Promise(() => {}));
+    cached(d);
+    withCapture(d);
+    const core = createCore(d);
+    core.boot();
+    await settle();
+
+    expect(core.stores.kyc.getState()).toMatchObject({
+      attempt: { id: attempt.id },
+      slots: { national_id: { status: 'waiting' } },
+    });
+  });
+
+  it.each(['connect', 'resume'])(
+    'reads the attempt and sends what waited on %s while pending',
+    async trigger => {
+      const s = server(pendingRoutes());
+      const f = fakeIo();
+      const d = deps(s, f, pair.refreshToken);
+      withCapture(d);
+      const core = createCore(d);
+      await core.boot();
+      expect(s.calls).not.toContain(getAttempt);
+
+      if (trigger === 'connect') f.fire('connect');
+      else await core.refreshAvailability();
+      await settle();
+
+      expect(s.calls).toContain(getAttempt);
+      expect(d.captures.upload).toHaveBeenCalledTimes(1);
+      expect(core.stores.kyc.getState().slots.national_id.status).toBe(
+        'uploaded',
+      );
+    },
+  );
+
+  it('clears the check once the profile is no longer pending', async () => {
+    let verification = 'pending';
+    const { d, core } = await signedInPending(
+      server(
+        pendingRoutes({
+          'GET /drivers/me': () => ({
+            status: 200,
+            body: { ...pendingProfile, verification },
+          }),
+        }),
+      ),
+    );
+    await core.refreshAvailability();
+    await settle();
+    expect(core.stores.kyc.getState().attempt).not.toBeNull();
+
+    verification = 'verified';
+    await core.refreshAvailability();
+
+    expect(core.stores.kyc.getState().attempt).toBeNull();
+    expect(d.disk.size).toBe(0);
+  });
+
+  it('opens the check again if the driver goes back to pending', async () => {
+    let verification = 'verified';
+    const { core } = await signedInPending(
+      server(
+        pendingRoutes({
+          'GET /drivers/me': () => ({
+            status: 200,
+            body: { ...pendingProfile, verification },
+          }),
+        }),
+      ),
+    );
+    await core.refreshAvailability();
+    verification = 'pending';
+    await core.refreshAvailability();
+    await settle();
+
+    expect(core.stores.kyc.getState().attempt).toEqual(attempt);
+  });
+
+  it('wipes the captures on sign-out', async () => {
+    const { d, core } = await signedInPending();
+    await core.refreshAvailability();
+    await settle();
+    expect(d.disk.has('manifest')).toBe(true);
+
+    await core.signOut();
+
+    expect(d.disk.size).toBe(0);
+    expect(core.stores.kyc.getState().attempt).toBeNull();
+  });
+
+  it('wipes leftover captures when boot finds no session', async () => {
+    const d = deps(server({}), fakeIo());
+    withCapture(d);
+    await createCore(d).boot();
+    expect(d.disk.size).toBe(0);
+  });
+
+  it("wipes the previous account's captures when another one signs in", async () => {
+    const d = deps(server(pendingRoutes()), fakeIo(), pair.refreshToken);
+    withCapture(d, 'someone-else');
+    await createCore(d).boot();
+    expect(d.disk.size).toBe(0);
+  });
+
+  // Roles are claims in the access token: the one from before applying gets 403 on every driver route
+  const applicant = (refresh: () => Reply) => {
+    let applied = false;
+    let token = 'rider';
+    return server(
+      pendingRoutes({
+        'POST /auth/refresh': () => {
+          if (!applied) return { status: 200, body: pair };
+          const reply = refresh();
+          if (reply.status === 200) token = 'driver';
+          return reply;
+        },
+        'GET /me': () => ({ status: 200, body: applied ? me : rider }),
+        'POST /drivers/me': () => {
+          applied = true;
+          return { status: 201, body: pendingProfile };
+        },
+        'POST /drivers/me/verification': () =>
+          token === 'driver' ? { status: 201, body: attempt } : { status: 403 },
+      }),
+    );
+  };
+
+  it('can start the check right after applying, with a token that has the driver role', async () => {
+    const s = applicant(() => ({ status: 200, body: pair }));
+    const core = createCore(deps(s, fakeIo(), pair.refreshToken));
+    await core.boot();
+    await core.becomeDriver(driverApplication);
+
+    await core.kyc.start();
+
+    expect(core.stores.kyc.getState().attempt).toEqual(attempt);
+  });
+
+  it('reports offline when the token cannot be renewed after applying', async () => {
+    const s = applicant(() => ({ status: 503 }));
+    const core = createCore(deps(s, fakeIo(), pair.refreshToken));
+    await core.boot();
+
+    await expect(core.becomeDriver(driverApplication)).rejects.toEqual(
+      new ApiError(0, null),
+    );
+    expect(core.stores.session.getState().me).toEqual(rider);
+  });
+
+  it('stays signed out when the renewal after applying is refused', async () => {
+    const s = applicant(() => ({ status: 401 }));
+    const core = createCore(deps(s, fakeIo(), pair.refreshToken));
+    await core.boot();
+
+    await expect(core.becomeDriver(driverApplication)).resolves.toBeUndefined();
+
+    expect(core.stores.session.getState().status).toBe('signed_out');
+    expect(s.calls.slice(-1)).toEqual(['POST /auth/refresh']);
   });
 });

@@ -350,9 +350,11 @@ it('tells offline (status 0), a refusal (its status and body) and a malformed bo
   );
   const { api: client } = api(s);
   await expect(client.activeRide()).rejects.toEqual(new ApiError(0, null));
-  await expect(client.step(ride.id, 'start')).rejects.toEqual(
-    new ApiError(409, { code: 'INVALID_TRANSITION', ride }),
-  );
+  // Not toEqual(new ApiError(...)): that compares only the message
+  await expect(client.step(ride.id, 'start')).rejects.toMatchObject({
+    status: 409,
+    body: { code: 'INVALID_TRANSITION', ride },
+  });
   await expect(client.activeRide()).rejects.toMatchObject({
     status: 200,
     body: { error: 'BAD_RESPONSE' },
@@ -646,4 +648,172 @@ it('keeps the session when a refresh answer breaks the contract (a mangled 200),
     const refused = api(server({ status }), secret(tokens(1).refreshToken));
     expect(await refused.api.restore()).toBe('refused');
   }
+});
+
+const attempt = {
+  id: '00000000-0000-4000-8000-0000000000a1',
+  provider: 'manual',
+  status: 'pending_capture',
+  livenessPrompt: { gesture: 'blink', digits: '0123' },
+  expiresAt: '2026-12-23T01:00:00.000Z',
+  decisionReason: null,
+  createdAt: '2026-12-23T00:00:00.000Z',
+};
+const mediaPath = `/drivers/me/verification/${attempt.id}/media/national_id`;
+type Init = {
+  method: string;
+  headers: Record<string, string>;
+  signal: AbortSignal;
+};
+// The file transport: answers in order, like the server above, but it streams a file instead of taking a body
+function transport(...replies: ({ status: number; text?: string } | 'fail')[]) {
+  return jest.fn(async (_url: string, _init: Init) => {
+    const reply = replies.shift() ?? { status: 500 };
+    if (reply === 'fail') throw new Error('connection lost');
+    return { status: reply.status, text: reply.text ?? '' };
+  });
+}
+const upload = (
+  client: ReturnType<typeof createApi>,
+  send: ReturnType<typeof transport>,
+  signal = new AbortController().signal,
+) =>
+  client.uploadCapture(
+    attempt.id,
+    'national_id',
+    'image/jpeg',
+    'key-0123456789',
+    signal,
+    send,
+  );
+
+it('reads the latest verification attempt, and null when there is none', async () => {
+  const s = server(
+    { status: 200, body: attempt },
+    { status: 404, body: { code: 'NOT_FOUND' } },
+    { status: 500 },
+  );
+  const { api: client } = api(s);
+  await expect(client.verification()).resolves.toEqual(attempt);
+  await expect(client.verification()).resolves.toBeNull();
+  await expect(client.verification()).rejects.toMatchObject({ status: 500 });
+  expect(s.calls[0]).toMatchObject({
+    method: 'GET',
+    path: '/drivers/me/verification',
+  });
+});
+
+it('starts and submits a verification with keys', async () => {
+  const submitted = { ...attempt, status: 'submitted' };
+  const s = server(
+    { status: 201, body: attempt },
+    { status: 200, body: submitted },
+  );
+  const { api: client } = api(s);
+  await expect(client.startVerification()).resolves.toEqual(attempt);
+  await expect(
+    client.submitVerification(attempt.id, { licenceQrText: 'qr' }),
+  ).resolves.toEqual(submitted);
+  expect(s.calls).toMatchObject([
+    { method: 'POST', path: '/drivers/me/verification' },
+    {
+      method: 'POST',
+      path: `/drivers/me/verification/${attempt.id}/submit`,
+      body: { licenceQrText: 'qr' },
+    },
+  ]);
+  for (const call of s.calls)
+    expect(
+      idempotencyKeySchema.safeParse(call.headers[IDEMPOTENCY_KEY_HEADER])
+        .success,
+    ).toBe(true);
+});
+
+it('uploads a capture through the file transport with the token, type and key, not through fetch', async () => {
+  const s = server({ status: 200, body: tokens(1) });
+  const { api: client } = api(s);
+  await client.verifyOtp('+85512345678', '000000');
+  const send = transport({ status: 204 });
+
+  await expect(upload(client, send)).resolves.toBeUndefined();
+
+  expect(s.calls).toHaveLength(1); // the sign-in only
+  expect(send).toHaveBeenCalledWith(`http://api.test${mediaPath}`, {
+    method: 'PUT',
+    headers: {
+      authorization: 'Bearer access-1',
+      'content-type': 'image/jpeg',
+      [IDEMPOTENCY_KEY_HEADER]: 'key-0123456789',
+    },
+    signal: expect.anything(),
+  });
+});
+
+it('refreshes once after a 401 mid-upload and sends the file again with the same key', async () => {
+  const s = server({ status: 200, body: tokens(2) });
+  const { api: client } = api(s, secret(tokens(1).refreshToken));
+  const send = transport({ status: 401 }, { status: 204 });
+
+  await upload(client, send);
+
+  expect(s.calls.map(c => c.path)).toEqual(['/auth/refresh']);
+  expect(send.mock.calls.map(c => c[1].headers)).toMatchObject([
+    { [IDEMPOTENCY_KEY_HEADER]: 'key-0123456789' },
+    {
+      [IDEMPOTENCY_KEY_HEADER]: 'key-0123456789',
+      authorization: 'Bearer access-2',
+    },
+  ]);
+});
+
+it('maps upload failures like every other request', async () => {
+  const { api: client } = api(server());
+  const send = transport(
+    { status: 413, text: '{"code":"MEDIA_TOO_LARGE"}' },
+    'fail',
+  );
+  await expect(upload(client, send)).rejects.toMatchObject({
+    status: 413,
+    body: { code: 'MEDIA_TOO_LARGE' },
+  });
+  await expect(upload(client, send)).rejects.toEqual(new ApiError(0, null));
+});
+
+// A transport that only ends when it is aborted
+const hanging = () =>
+  jest.fn(
+    (_url: string, init: Init) =>
+      new Promise<{ status: number; text: string }>((_, reject) => {
+        init.signal.addEventListener('abort', () => reject(new Error('stop')));
+      }),
+  );
+
+it('gives an upload five minutes, not the ten seconds of other requests', async () => {
+  jest.useFakeTimers();
+  try {
+    const { api: client } = api(server());
+    const send = hanging();
+    const done = upload(client, send).catch(err => err);
+    await jest.advanceTimersByTimeAsync(5 * 60_000 - 1);
+    expect(send.mock.calls[0][1].signal.aborted).toBe(false);
+    await jest.advanceTimersByTimeAsync(1);
+    expect(await done).toEqual(new ApiError(0, null));
+  } finally {
+    jest.useRealTimers();
+  }
+});
+
+it('aborts an upload when the caller does, and sends nothing once aborted', async () => {
+  const { api: client } = api(server());
+  const send = hanging();
+  const caller = new AbortController();
+  const done = upload(client, send, caller.signal);
+  caller.abort();
+  await expect(done).rejects.toEqual(new ApiError(0, null));
+  expect(send.mock.calls[0][1].signal.aborted).toBe(true);
+
+  await expect(upload(client, send, caller.signal)).rejects.toEqual(
+    new ApiError(0, null),
+  );
+  expect(send).toHaveBeenCalledTimes(1);
 });

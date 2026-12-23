@@ -13,6 +13,9 @@ jest.mock('../services/firebase-push.service', () => ({
   firebasePush: jest.fn(),
 }));
 jest.mock('../services/pin-hasher.service', () => ({}));
+jest.mock('../services/capture-files.service', () => ({
+  expoCaptureFiles: () => 'capture-files',
+}));
 jest.mock('../services/storage.service', () => ({
   keychainSecret: jest.fn(),
   mmkvStore: jest.fn(),
@@ -21,7 +24,8 @@ jest.mock('./device-language', () => ({
   followDeviceLanguage: () => jest.fn(),
 }));
 jest.mock('./core', () => ({
-  createCore: () => ({
+  createCore: (deps: { captures: unknown }) => ({
+    captures: deps.captures,
     boot: jest.fn(async () => undefined),
     setOnline: jest.fn(async () => undefined),
     stopListeningForPush: jest.fn(),
@@ -78,6 +82,12 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   jest.restoreAllMocks();
+});
+
+test('keeps identity captures through the file adapter', () => {
+  expect((core as unknown as { captures: unknown }).captures).toBe(
+    'capture-files',
+  );
 });
 
 test('disables NetInfo reachability polling once before subscribing', () => {

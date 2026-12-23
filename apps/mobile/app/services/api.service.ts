@@ -9,6 +9,8 @@ import {
   type CancelReason,
   type CreateQuote,
   type DriverProfile,
+  type DriverVerificationAttempt,
+  driverVerificationAttemptSchema,
   driverProfileSchema,
   type Earnings,
   type EarningsQuery,
@@ -33,9 +35,12 @@ import {
   type RideHistoryQuery,
   rideHistoryPageSchema,
   rideSchema,
+  type SubmitDriverVerification,
   tokenPairSchema,
+  type VerificationMediaSlot,
 } from '@lern/contracts';
 import { uuid } from '../utils/uuid';
+import type { CaptureUpload } from './capture-files.service';
 import type { SecretStore } from './storage.service';
 
 // status 0 = no answer (offline, timeout); otherwise the server's status and body. A 2xx with a body the contract
@@ -53,7 +58,20 @@ export type ApiDeps = {
   onSignedOut: () => void;
   timeoutMs?: number;
 };
-type Send = { body?: unknown; key?: string; auth?: boolean };
+// A file transport streams its file as the body, instead of fetch with a JSON one
+export type FileSend = (
+  url: string,
+  init: CaptureUpload,
+) => Promise<{ status: number; text: string }>;
+type Send = {
+  body?: unknown;
+  key?: string;
+  auth?: boolean;
+  signal?: AbortSignal;
+  file?: { contentType: string; send: FileSend };
+};
+// The native transfer only times out when idle, and 10 s is too short for a 15 MiB video
+const UPLOAD_TIMEOUT_MS = 5 * 60_000;
 export type Refreshed = 'ok' | 'none' | 'refused' | 'offline';
 // Any contracts schema (Zod), without depending on Zod here
 type Parser<T> = {
@@ -77,36 +95,51 @@ export function createApi(deps: ApiDeps) {
   async function raw(
     method: string,
     path: string,
-    { body, key, auth = true }: Send,
+    { body, key, auth = true, signal, file }: Send,
   ) {
     const headers: Record<string, string> = {
-      'content-type': 'application/json',
+      'content-type': file?.contentType ?? 'application/json',
     };
     if (auth && accessToken) headers.authorization = `Bearer ${accessToken}`;
     if (key) headers[IDEMPOTENCY_KEY_HEADER] = key;
+    // Aborted while waiting for a refresh: the file may already be a newer capture
+    if (signal?.aborted) throw new ApiError(0, null);
     const abort = new AbortController();
-    const timer = setTimeout(() => abort.abort(), deps.timeoutMs ?? 10_000);
-    let res: Response;
+    const stop = () => abort.abort();
+    signal?.addEventListener('abort', stop);
+    const timer = setTimeout(
+      stop,
+      file ? UPLOAD_TIMEOUT_MS : deps.timeoutMs ?? 10_000,
+    );
+    const url = `${deps.baseUrl}${path}`;
+    let status: number;
     let text: string;
     try {
-      res = await deps.fetch(`${deps.baseUrl}${path}`, {
-        method,
-        headers,
-        body: body === undefined ? undefined : JSON.stringify(body),
-        signal: abort.signal,
-      });
-      text = await res.text();
+      if (file) {
+        const init = { method: 'PUT' as const, headers, signal: abort.signal };
+        ({ status, text } = await file.send(url, init));
+      } else {
+        const res = await deps.fetch(url, {
+          method,
+          headers,
+          body: body === undefined ? undefined : JSON.stringify(body),
+          signal: abort.signal,
+        });
+        status = res.status;
+        text = await res.text();
+      }
     } catch {
       throw new ApiError(0, null);
     } finally {
       clearTimeout(timer);
+      signal?.removeEventListener('abort', stop);
     }
     // A proxy's HTML error page is still that status, not "offline"
     let json: unknown = null;
     try {
       json = text ? JSON.parse(text) : undefined;
     } catch {}
-    return { status: res.status, ok: res.ok, json };
+    return { status, ok: status >= 200 && status < 300, json };
   }
 
   async function send<T>(
@@ -286,6 +319,50 @@ export function createApi(deps: ApiDeps) {
         body: { token, platform, locale },
         key,
       }),
+    // The caller's latest identity check; null = never started one
+    verification: (): Promise<DriverVerificationAttempt | null> =>
+      send(
+        'GET',
+        '/drivers/me/verification',
+        driverVerificationAttemptSchema,
+      ).catch(err => {
+        if (err instanceof ApiError && err.status === 404) return null;
+        throw err;
+      }),
+    startVerification: (key = uuid()): Promise<DriverVerificationAttempt> =>
+      send(
+        'POST',
+        '/drivers/me/verification',
+        driverVerificationAttemptSchema,
+        { key },
+      ),
+    submitVerification: (
+      attemptId: string,
+      body: SubmitDriverVerification,
+      key = uuid(),
+    ): Promise<DriverVerificationAttempt> =>
+      send(
+        'POST',
+        `/drivers/me/verification/${encodeURIComponent(attemptId)}/submit`,
+        driverVerificationAttemptSchema,
+        { body, key },
+      ),
+    uploadCapture: (
+      attemptId: string,
+      slot: VerificationMediaSlot,
+      contentType: string,
+      key: string,
+      signal: AbortSignal,
+      fileSend: FileSend,
+    ): Promise<void> =>
+      send(
+        'PUT',
+        `/drivers/me/verification/${encodeURIComponent(
+          attemptId,
+        )}/media/${slot}`,
+        empty,
+        { key, signal, file: { contentType, send: fileSend } },
+      ),
     // No key: the server keeps only points newer than the stored one, so a replayed batch changes nothing
     recordLocations: (points: LocationPoint[]): Promise<LocationResult> =>
       send('POST', '/drivers/me/locations', locationResultSchema, {
