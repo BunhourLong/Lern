@@ -275,6 +275,15 @@ a {
   position: relative;
 }
 
+/* The page's `anywhere` shrinks columns until words break mid-word; free text in a cell still may */
+.staff-table {
+  overflow-wrap: break-word;
+}
+
+.staff-table bdi {
+  overflow-wrap: anywhere;
+}
+
 .staff-table table,
 .audit-table table {
   width: 100%;

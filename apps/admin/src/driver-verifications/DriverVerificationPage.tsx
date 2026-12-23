@@ -45,6 +45,7 @@ function Verification({ id }: { id: string }) {
   const detail = useQuery({ queryKey, queryFn: () => getVerification(client, id), retry: false });
   const attempt = detail.data;
   const canView = me?.staff.permissions.includes('verification.media.view') ?? false;
+  const canOpenDriver = me?.staff.permissions.includes('drivers.view') ?? false;
   // A failed refetch keeps the old data: nothing is shown or decided on it
   const status = detail.isError ? undefined : attempt?.status;
   const open = status === 'submitted';
@@ -175,7 +176,7 @@ function Verification({ id }: { id: string }) {
             <dt>{copy.status}</dt>
             <dd>{copy.statuses[attempt.status]}</dd>
             <dt>{copy.driverId}</dt>
-            <dd>{attempt.driverId}</dd>
+            <dd>{canOpenDriver ? <Link to={`/drivers/${attempt.driverId}`}>{attempt.driverId}</Link> : attempt.driverId}</dd>
             <dt>{copy.driverState}</dt>
             <dd>{copy.driverStates[attempt.driver.verification]}</dd>
             <dt>{copy.checkType}</dt>

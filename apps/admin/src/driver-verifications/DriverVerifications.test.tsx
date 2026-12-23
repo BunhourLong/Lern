@@ -234,6 +234,16 @@ test('shows the facts, the prompt and the inert licence QR text', async () => {
   expect(main().getAllByRole('link')).toHaveLength(1);
 });
 
+test.each([
+  ['with', ['drivers.verify', 'drivers.view'], `/drivers/${driverId}`],
+  ['without', ['drivers.verify'], null],
+] as [string, AdminPermission[], string | null][])('%s drivers.view the driver ID links to the driver page or is plain', async (_how, permissions, href) => {
+  renderAt(detailPath, permissions);
+
+  await screen.findByText('Waiting for review');
+  expect(main().getByText(driverId).closest('a')?.getAttribute('href') ?? null).toBe(href);
+});
+
 test('says when no QR text was sent and shows who decided', async () => {
   on(`GET ${detailApi}`, json({ ...refused, licenceQrText: null }));
   renderAt(detailPath);

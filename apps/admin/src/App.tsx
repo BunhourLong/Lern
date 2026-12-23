@@ -5,6 +5,8 @@ import { MfaCallbackPage } from './auth/MfaCallbackPage';
 import { RequirePermission, RequireSession } from './auth/session';
 import { DriverVerificationPage } from './driver-verifications/DriverVerificationPage';
 import { DriverVerificationsPage } from './driver-verifications/DriverVerificationsPage';
+import { DriverPage } from './drivers/DriverPage';
+import { DriversPage } from './drivers/DriversPage';
 import { HomePage } from './home/HomePage';
 import { AcceptInvitePage } from './invites/AcceptInvitePage';
 import { InvitesPage } from './invites/InvitesPage';
@@ -53,6 +55,13 @@ export const routes: RouteObject[] = [
           children: [
             { path: '/driver-verifications', element: <DriverVerificationsPage /> },
             { path: '/driver-verifications/:id', element: <DriverVerificationPage /> },
+          ],
+        },
+        {
+          element: <RequirePermission permission="drivers.view" />,
+          children: [
+            { path: '/drivers', element: <DriversPage /> },
+            { path: '/drivers/:userId', element: <DriverPage /> },
           ],
         },
         { path: '*', element: <NotFoundPage /> },
