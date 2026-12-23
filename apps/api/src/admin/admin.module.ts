@@ -2,6 +2,7 @@ import { Client } from '@duosecurity/duo_universal';
 import { DynamicModule, Module, type Provider } from '@nestjs/common';
 import { APP_GUARD } from '@nestjs/core';
 import { OutboxModule } from '../outbox/outbox.module';
+import { RidesModule } from '../rides/rides.module';
 import type { Config } from '../shared/config/env';
 import { AdminAuditController } from './admin-audit.controller';
 import { AdminAuditRepository } from './admin-audit.repository';
@@ -52,7 +53,7 @@ export class AdminModule {
     return {
       module: AdminModule,
       // DriversService and MatchingService come from their configured global modules.
-      imports: [OutboxModule],
+      imports: [OutboxModule, RidesModule],
       controllers: [
         StaffAuthController,
         AdminRolesController,

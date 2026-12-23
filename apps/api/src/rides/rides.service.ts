@@ -1,5 +1,8 @@
 import {
   type ActiveRides,
+  type AdminDriverRatingsPage,
+  type AdminDriverRidesPage,
+  type AdminDriverVerificationListQuery,
   type CancelReason,
   DRIVER_RESTRICTED_REASON,
   type CreateRating,
@@ -198,14 +201,34 @@ export class RidesService {
 
   // Finished rides only (active ones come from active()). The query's WHERE decides ownership; the DTO drops any
   // owner parameter in the URL before it gets here.
-  async history(userId: string, query: RideHistoryQuery): Promise<RideHistoryPage> {
+  async history(userId: string, query: RideHistoryQuery, maxAgeDays: number | null = null): Promise<RideHistoryPage> {
     const after = query.cursor === undefined ? null : decodeKeysetCursor(query.cursor, uuidCursorIdSchema);
     // One row past the page says whether there is a next page
-    const rows = await this.rides.history(userId, query.as, after, query.limit + 1);
+    const rows = await this.rides.history(userId, query.as, after, query.limit + 1, maxAgeDays);
     const items = rows.slice(0, query.limit);
     const last = items.at(-1);
     // cursorAt isn't in the item schema: the serializer strips it, as it strips driverId from a ride
     return { items, nextCursor: rows.length > query.limit && last ? encodeKeysetCursor({ at: last.cursorAt, id: last.id }) : null };
+  }
+
+  // Staff view of a driver's rides (admin, which checks the permission and passes its window). The current ride is read
+  // first, then the finished page, one after the other: a ride ending in between shows twice, never not at all.
+  async staffDriverRides(driverId: string, query: AdminDriverVerificationListQuery, maxAgeDays: number | null): Promise<AdminDriverRidesPage> {
+    const [current] = await this.rides.history(driverId, 'driver', null, 1, maxAgeDays, 'active');
+    return { current: current ?? null, ...(await this.history(driverId, { ...query, as: 'driver' }, maxAgeDays)) };
+  }
+
+  // Staff view of the ratings a driver got
+  async staffDriverRatings(driverId: string, query: AdminDriverVerificationListQuery): Promise<AdminDriverRatingsPage> {
+    const after = query.cursor === undefined ? null : decodeKeysetCursor(query.cursor, uuidCursorIdSchema);
+    const [summary, rows] = await Promise.all([
+      this.rides.driverRatingSummary(driverId),
+      this.rides.driverRatings(driverId, after, query.limit + 1),
+    ]);
+    const items = rows.slice(0, query.limit);
+    const last = items.at(-1);
+    // rideId and cursorAt aren't in the item schema: the serializer strips them
+    return { ...summary, items, nextCursor: rows.length > query.limit && last ? encodeKeysetCursor({ at: last.cursorAt, id: last.rideId }) : null };
   }
 
   async get(userId: string, rideId: string): Promise<Ride> {

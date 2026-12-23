@@ -1,6 +1,9 @@
 import type {
+  AdminDriverBalance,
+  AdminDriverDetail,
   AdminDriverState,
   AdminDriverVerificationDetail,
+  AdminDriverVerificationHistoryPage,
   AdminDriverVerificationItem,
   ApplyDriver,
   Availability,
@@ -170,6 +173,23 @@ export class DriversService {
       },
       { afterCommit: () => this.outbox.kick() },
     );
+  }
+
+  // Staff views (admin); the caller checks who may read them
+  adminDetail(userId: string): Promise<AdminDriverDetail | undefined> {
+    return this.drivers.adminDetail(userId);
+  }
+
+  verificationHistory(
+    userId: string,
+    after: KeysetCursor | null,
+    limit: number,
+  ): Promise<(AdminDriverVerificationHistoryPage['items'][number] & { cursorAt: string })[]> {
+    return this.drivers.verificationHistory(userId, after, limit);
+  }
+
+  balance(userId: string): Promise<AdminDriverBalance> {
+    return this.drivers.balance(userId);
   }
 
   // Staff review (admin), read on the caller's manager and written inside the admin's transaction, which holds the

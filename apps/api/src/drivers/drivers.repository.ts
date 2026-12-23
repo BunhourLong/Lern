@@ -1,6 +1,9 @@
 import {
+  type AdminDriverBalance,
+  type AdminDriverDetail,
   type AdminDriverState,
   type AdminDriverVerificationDetail,
+  type AdminDriverVerificationHistoryPage,
   type AdminDriverVerificationItem,
   type ApplyDriver,
   type DriverAvailability,
@@ -136,6 +139,40 @@ export class DriversRepository {
 
   earnings(driverId: string, q: EarningsQuery): Promise<Earnings['buckets']> {
     return this.db.query(EARNINGS, [driverId, q.by, q.from, q.to]);
+  }
+
+  // Staff views of one driver: never the phone, the staff note, the licence text, the liveness prompt or who decided
+  async adminDetail(userId: string): Promise<AdminDriverDetail | undefined> {
+    const [row] = await this.db.query<AdminDriverDetail[]>(
+      `SELECT user_id AS "userId", ${PROFILE}, ${iso('created_at')} AS "appliedAt" FROM drivers WHERE user_id = $1`,
+      [userId],
+    );
+    return row;
+  }
+
+  verificationHistory(
+    driverId: string,
+    after: KeysetCursor | null,
+    limit: number,
+  ): Promise<(AdminDriverVerificationHistoryPage['items'][number] & { cursorAt: string })[]> {
+    return this.db.query(
+      `SELECT id, provider, ${LAZY_STATUS} AS status, refusal_reason AS "refusalReason", ${iso('created_at')} AS "createdAt",
+         ${iso('decided_at')} AS "decidedAt", to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS "cursorAt"
+       FROM driver_verifications
+       WHERE driver_id = $1 AND ($2::timestamptz IS NULL OR (created_at, id) < ($2::timestamptz, $3::uuid))
+       ORDER BY created_at DESC, id DESC
+       LIMIT $4`,
+      [driverId, after?.at ?? null, after?.id ?? null, limit],
+    );
+  }
+
+  // json_build_object puts the numeric sum on the wire as a number
+  async balance(driverId: string): Promise<AdminDriverBalance> {
+    const [{ balance }] = await this.db.query<{ balance: AdminDriverBalance }[]>(
+      `SELECT json_build_object('balanceMinor', ${KHR_BALANCE}, 'currency', 'KHR') AS balance`,
+      [driverId],
+    );
+    return balance;
   }
 
   // Lock order for verification writes: this drivers row first, then driver_verifications
