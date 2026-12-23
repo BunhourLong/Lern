@@ -332,3 +332,69 @@ a {
   align-items: start;
   gap: 0.5rem;
 }
+
+/* Driver application review: the captures with the liveness prompt beside the video */
+.review,
+.captures {
+  display: grid;
+  gap: 1rem;
+  align-items: start;
+}
+
+@media (min-width: 1100px) {
+  .review {
+    grid-template-columns: minmax(0, 3fr) minmax(12rem, 1fr);
+  }
+
+  .review > :only-child {
+    grid-column: 1 / -1;
+  }
+
+  .captures {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+
+.capture {
+  display: grid;
+  gap: 0.5rem;
+  justify-items: start;
+  min-width: 0;
+  margin: 0;
+}
+
+.capture figcaption {
+  font-weight: 600;
+}
+
+.capture img,
+.capture video {
+  width: 100%;
+  max-height: 20rem;
+  object-fit: contain;
+}
+
+.capture.is-large {
+  grid-column: 1 / -1;
+}
+
+.capture.is-large img {
+  max-height: 80vh;
+}
+
+.digits {
+  font-family: ui-monospace, monospace;
+  font-size: 2rem;
+}
+
+.qr-badge {
+  display: inline-block;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 2px 8px;
+  font-weight: 600;
+}
+
+.qr-text {
+  white-space: pre-wrap;
+}

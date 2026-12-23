@@ -3,6 +3,8 @@ import { AuditLogPage } from './audit/AuditLogPage';
 import { LoginPage } from './auth/LoginPage';
 import { MfaCallbackPage } from './auth/MfaCallbackPage';
 import { RequirePermission, RequireSession } from './auth/session';
+import { DriverVerificationPage } from './driver-verifications/DriverVerificationPage';
+import { DriverVerificationsPage } from './driver-verifications/DriverVerificationsPage';
 import { HomePage } from './home/HomePage';
 import { AcceptInvitePage } from './invites/AcceptInvitePage';
 import { InvitesPage } from './invites/InvitesPage';
@@ -45,6 +47,13 @@ export const routes: RouteObject[] = [
         {
           element: <RequirePermission permission="audit.view" />,
           children: [{ path: '/audit', element: <AuditLogPage /> }],
+        },
+        {
+          element: <RequirePermission permission="drivers.verify" />,
+          children: [
+            { path: '/driver-verifications', element: <DriverVerificationsPage /> },
+            { path: '/driver-verifications/:id', element: <DriverVerificationPage /> },
+          ],
         },
         { path: '*', element: <NotFoundPage /> },
       ],
