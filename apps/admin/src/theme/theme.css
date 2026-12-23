@@ -204,7 +204,8 @@ a {
   font-weight: 600;
 }
 
-.auth-button:disabled {
+.auth-button:disabled,
+.auth-button[aria-disabled='true'] {
   color: var(--text-muted);
   background: var(--surface);
   border-color: var(--border);
@@ -217,6 +218,12 @@ a {
 
 .staff-status:empty {
   margin: 0;
+}
+
+.driver-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
 }
 
 .staff-form {

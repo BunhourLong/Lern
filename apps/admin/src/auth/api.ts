@@ -17,7 +17,7 @@ function dropSessionQueries(client: QueryClient) {
 }
 
 export class ApiError extends Error {
-  constructor(readonly status: number) {
+  constructor(readonly status: number, readonly code?: string) {
     super(`Admin API returned HTTP ${status}`);
   }
 }
@@ -71,7 +71,10 @@ export async function request<T>(
     dropSessionQueries(client);
     client.setQueryData(meKey, null);
   }
-  if (!response.ok) throw new ApiError(response.status);
+  if (!response.ok) {
+    const error = await response.json().catch(() => null) as { code?: unknown } | null;
+    throw new ApiError(response.status, typeof error?.code === 'string' ? error.code : undefined);
+  }
   return read(response);
 }
 

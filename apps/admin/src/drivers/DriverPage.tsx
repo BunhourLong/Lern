@@ -6,13 +6,14 @@ import {
   adminDriverVerificationHistoryPageSchema,
   type Money,
 } from '@lern/contracts';
-import { useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useId, useRef, type ReactNode } from 'react';
 import { Link, useParams } from 'react-router';
 import { useSession } from '../auth/session';
 import { NotFoundPage } from '../layout/NotFoundPage';
 import { strings } from '../strings/strings';
-import { driverKey, getDriver, loadError, type DriverSection } from './api';
+import { currentRide, driverKey, getDriver, loadError, useDriverPages, type DriverSection } from './api';
+import { DriverActions } from './DriverActions';
 
 const copy = strings.drivers;
 const attemptCopy = strings.driverVerifications;
@@ -66,6 +67,8 @@ function Driver({ userId }: { userId: string }) {
             onClick={() => {
               heading.current?.focus();
               void detail.refetch();
+              // An open action step words the current ride: read it again too
+              void client.invalidateQueries({ queryKey: driverKey(userId, 'rides') });
             }}
           >
             {copy.retry}
@@ -88,6 +91,7 @@ function Driver({ userId }: { userId: string }) {
             <dt>{copy.appliedAt}</dt>
             <dd><Timestamp value={driver.appliedAt} /></dd>
           </dl>
+          <DriverActions driver={driver} stale={detail.isError} reading={detail.fetchStatus !== 'idle'} />
           <History userId={userId} linked={can('drivers.verify')} />
           {can('rides.view') && <Rides userId={userId} />}
           {can('users.view') && <Ratings userId={userId} />}
@@ -149,14 +153,7 @@ function PagedSection<Page extends { items: unknown[]; nextCursor: string | null
   // From the newest answer: the last fetched page
   lead?: (latest: Page, items: Page['items']) => ReactNode;
 }) {
-  const client = useQueryClient();
-  const query = useInfiniteQuery({
-    queryKey: driverKey(userId, part),
-    queryFn: ({ pageParam }) => getDriver(client, userId, part, schema, pageParam),
-    initialPageParam: null as string | null,
-    getNextPageParam: (page) => page.nextCursor,
-    retry: false,
-  });
+  const query = useDriverPages(userId, part, schema);
   const pages = query.data?.pages;
   const items = pages?.flatMap((page): Page['items'] => page.items);
 
@@ -228,27 +225,29 @@ function Rides({ userId }: { userId: string }) {
       caption={copy.finishedRides}
       empty={copy.noFinishedRides}
       columns={[copy.rideId, attemptCopy.status, copy.vehicle, copy.fare, copy.bookedAt]}
-      lead={({ current }, finished) => (
-        <>
-          <p>{copy.ridesWindow}</p>
-          <h3>{copy.currentRide}</h3>
-          {/* The finished list is read after the current ride, so it wins */}
-          {current && !finished.some((ride) => ride.id === current.id) ? (
-            <dl>
-              <dt>{copy.rideId}</dt>
-              <dd>{current.id}</dd>
-              <dt>{attemptCopy.status}</dt>
-              <dd>{copy.rideStatuses[current.status]}</dd>
-              <dt>{copy.vehicle}</dt>
-              <dd>{copy.vehicleTypes[current.vehicleType]}</dd>
-              <dt>{copy.fare}</dt>
-              <dd>{money(current.fare)}</dd>
-              <dt>{copy.bookedAt}</dt>
-              <dd><Timestamp value={current.createdAt} /></dd>
-            </dl>
-          ) : <p>{copy.noCurrentRide}</p>}
-        </>
-      )}
+      lead={(latest, finished) => {
+        const current = currentRide(latest, finished);
+        return (
+          <>
+            <p>{copy.ridesWindow}</p>
+            <h3>{copy.currentRide}</h3>
+            {current ? (
+              <dl>
+                <dt>{copy.rideId}</dt>
+                <dd>{current.id}</dd>
+                <dt>{attemptCopy.status}</dt>
+                <dd>{copy.rideStatuses[current.status]}</dd>
+                <dt>{copy.vehicle}</dt>
+                <dd>{copy.vehicleTypes[current.vehicleType]}</dd>
+                <dt>{copy.fare}</dt>
+                <dd>{money(current.fare)}</dd>
+                <dt>{copy.bookedAt}</dt>
+                <dd><Timestamp value={current.createdAt} /></dd>
+              </dl>
+            ) : <p>{copy.noCurrentRide}</p>}
+          </>
+        );
+      }}
       row={(ride) => (
         <tr key={ride.id}>
           <th scope="row">{ride.id}</th>
