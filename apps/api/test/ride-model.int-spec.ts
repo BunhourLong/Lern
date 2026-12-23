@@ -76,6 +76,8 @@ async function offerId(ref: OfferRef, rideIds: Map<string, string>): Promise<str
   return id;
 }
 
+let deadlines = 0;
+
 async function run(c: Command, rideIds: Map<string, string>): Promise<Outcome> {
   const ride = (token: string) => rideIds.get(token)!;
   switch (c.kind) {
@@ -91,7 +93,8 @@ async function run(c: Command, rideIds: Map<string, string>): Promise<Outcome> {
       await matching().sync(ride(c.ride));
       return 'ok';
     case 'deadline':
-      await db().query(`UPDATE rides SET created_at = now() - interval '601 seconds' WHERE id = $1`, [ride(c.ride)]);
+      // Long past, one second apart in call order: two set from now() can tie, and tied rides swap places when one is updated
+      await db().query(`UPDATE rides SET created_at = timestamptz '2020-01-01' + make_interval(secs => $2) WHERE id = $1`, [ride(c.ride), ++deadlines]);
       return 'ok';
     case 'sweep':
       await matching().sweep();
