@@ -15,7 +15,7 @@ let client: Client;
 let provider: DuoStaffMfaProvider;
 beforeEach(() => {
   client = new Client({ clientId: CLIENT_ID, clientSecret: CLIENT_SECRET, apiHost: API_HOST, redirectUrl: REDIRECT_URL });
-  provider = new DuoStaffMfaProvider(client, 50);
+  provider = new DuoStaffMfaProvider(client);
   jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => {}); // every failure warns; one test reads them
 });
 afterEach(() => jest.restoreAllMocks());
@@ -37,6 +37,11 @@ const axiosError = (response?: { status: number; data?: unknown }) =>
   Object.assign(new Error('Request failed'), { isAxiosError: true, code: response ? 'ERR_BAD_RESPONSE' : 'ECONNREFUSED', response });
 const never = () => new Promise<never>(() => {});
 const lateFailure = () => new Promise<never>((_, reject) => setTimeout(() => reject(axiosError()), 80));
+// Only these tests get a short timeout: on a busy runner a healthy answer can take longer than 50 ms
+const duoHangs = (answer: Promise<never>) => {
+  provider = new DuoStaffMfaProvider(client, 50);
+  return duoHttp().mockReturnValue(answer);
+};
 
 describe('begin', () => {
   it('checks Duo’s health, then redirects to a signed authorize URL for this staff member and state', async () => {
@@ -60,7 +65,7 @@ describe('begin', () => {
     ['the health check answers 401', () => duoHttp().mockRejectedValue(axiosError({ status: 401, data: { stat: 'FAIL' } }))],
     ['the network fails', () => duoHttp().mockRejectedValue(axiosError())],
     ['Duo answers 503', () => duoHttp().mockRejectedValue(axiosError({ status: 503 }))],
-    ['Duo never answers', () => duoHttp().mockReturnValue(never())],
+    ['Duo never answers', () => duoHangs(never())],
     ['the health check resolves non-OK', () => jest.spyOn(client, 'healthCheck').mockResolvedValue({ stat: 'FAIL', response: { timestamp: 1 } })],
   ])('fails closed with 503 when %s, and builds no URL', async (_, arrange) => {
     arrange();
@@ -70,7 +75,7 @@ describe('begin', () => {
   });
 
   it('times out cleanly when the health check fails late: no unhandled rejection after the 503', async () => {
-    duoHttp().mockReturnValue(lateFailure());
+    duoHangs(lateFailure());
     await expect(provider.begin(STAFF, STATE)).rejects.toBeInstanceOf(ServiceUnavailableException);
     await new Promise((r) => setTimeout(r, 100));
   });
@@ -116,14 +121,14 @@ describe('complete', () => {
   it.each([
     ['the network fails', () => duoHttp().mockRejectedValue(axiosError())],
     ['Duo answers 502', () => duoHttp().mockRejectedValue(axiosError({ status: 502 }))],
-    ['Duo never answers', () => duoHttp().mockReturnValue(never())],
+    ['Duo never answers', () => duoHangs(never())],
   ])('fails closed with 503 when %s', async (_, arrange) => {
     arrange();
     await expect(provider.complete('duo-code', EMAIL)).rejects.toBeInstanceOf(ServiceUnavailableException);
   });
 
   it('times out cleanly when the exchange fails late: no unhandled rejection after the 503', async () => {
-    duoHttp().mockReturnValue(lateFailure());
+    duoHangs(lateFailure());
     await expect(provider.complete('duo-code', EMAIL)).rejects.toBeInstanceOf(ServiceUnavailableException);
     await new Promise((r) => setTimeout(r, 100));
   });
