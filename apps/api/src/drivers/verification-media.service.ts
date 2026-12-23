@@ -9,7 +9,7 @@ import { DriversRepository } from './drivers.repository';
 import { type ClaimedMedia, VerificationMediaRepository } from './verification-media.repository';
 import { VerificationMediaStore } from './verification-media.store';
 
-const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+export const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 // Far inside the 15-minute staging grace, so a put can't land after the sweep purged its row
 const PUT_TIMEOUT_MS = 60_000;
 const DELETE_TIMEOUT_MS = 10_000;
@@ -48,7 +48,8 @@ async function readCapped(req: IncomingMessage, max: number): Promise<Buffer> {
 }
 
 // Driver verification captures (M7.D1 A2/A3). Bytes go to the store outside any transaction, between a committed staging
-// row and its promotion under the drivers row lock; every row that still has an object carries purge_after for the sweep.
+// row and its promotion under the drivers row lock; every row that still has an object carries purge_after for the sweep,
+// except a submitted attempt's captures, which are held until the decision.
 @Injectable()
 export class VerificationMediaService {
   private readonly logger = new Logger(VerificationMediaService.name);

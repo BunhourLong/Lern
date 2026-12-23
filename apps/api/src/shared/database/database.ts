@@ -34,6 +34,7 @@ import { AdminRbacAndAuditLog1795766400000 } from './migrations/1795766400000-ad
 import { CreateDriverVerifications1795852800000 } from './migrations/1795852800000-create-driver-verifications';
 import { StaffRideEvents1797073200000 } from './migrations/1797073200000-staff-ride-events';
 import { CreateVerificationMedia1797159600000 } from './migrations/1797159600000-create-verification-media';
+import { MediaPurgeReasons1797246000000 } from './migrations/1797246000000-media-purge-reasons';
 
 // Migrations are listed, not globbed, so the same list works from ts (tests) and dist (CLI)
 export const migrations = [
@@ -72,6 +73,7 @@ export const migrations = [
   CreateDriverVerifications1795852800000,
   StaffRideEvents1797073200000,
   CreateVerificationMedia1797159600000,
+  MediaPurgeReasons1797246000000,
 ];
 
 export function dataSourceOptions(url: string): DataSourceOptions {

@@ -11,6 +11,7 @@ import type {
   Earnings,
   EarningsQuery,
 } from '@lern/contracts';
+import { verificationMediaSlotSchema } from '@lern/contracts';
 import {
   ConflictException,
   ForbiddenException,
@@ -29,6 +30,8 @@ import { UsersService } from '../users/users.service';
 import { DRIVERS_CONFIG, type DriversConfig } from './drivers.config';
 import { DriversRepository } from './drivers.repository';
 import { KycProvider } from './kyc.provider';
+import { VerificationMediaRepository } from './verification-media.repository';
+import { UUID } from './verification-media.service';
 
 const ATTEMPTS_PER_DAY = 5;
 
@@ -42,11 +45,21 @@ function inProgress(attempt: DriverVerificationAttempt): ConflictException {
   });
 }
 
+function notPending(verification: DriverVerification): ConflictException {
+  return new ConflictException({
+    statusCode: HttpStatus.CONFLICT,
+    code: 'VERIFICATION_NOT_OPEN',
+    message: 'Driver is not waiting for verification',
+    verification,
+  });
+}
+
 @Injectable()
 export class DriversService {
   constructor(
     private readonly db: DataSource,
     private readonly drivers: DriversRepository,
+    private readonly media: VerificationMediaRepository,
     private readonly users: UsersService,
     private readonly kyc: KycProvider,
     private readonly outbox: OutboxService,
@@ -85,14 +98,7 @@ export class DriversService {
       return await runIdempotentTx(this.db, async (tx) => {
         const verification = await this.drivers.lockVerification(tx, userId);
         if (!verification) throw new NotFoundException('Not a driver');
-        if (verification !== 'pending') {
-          throw new ConflictException({
-            statusCode: HttpStatus.CONFLICT,
-            code: 'VERIFICATION_NOT_OPEN',
-            message: 'Driver is not waiting for verification',
-            verification,
-          });
-        }
+        if (verification !== 'pending') throw notPending(verification);
         await this.drivers.expireCaptures(tx, userId);
         const open = await this.drivers.openAttempt(tx, userId);
         if (open) throw inProgress(open);
@@ -119,6 +125,48 @@ export class DriversService {
       const open = await this.drivers.openAttempt(this.db.manager, userId);
       throw open ? inProgress(open) : err;
     }
+  }
+
+  // Sends the caller's own open attempt to review. The captures are the ones already bound to it, and all three slots
+  // must be there, or nothing changes. Lock order as everywhere: the drivers row, the attempt, the media.
+  async submitVerification(driverId: string, attemptId: string, licenceQrText: string | undefined): Promise<DriverVerificationAttempt> {
+    const notFound = () => new NotFoundException('Verification attempt not found');
+    return runIdempotentTx(
+      this.db,
+      async (tx) => {
+        const verification = await this.drivers.lockVerification(tx, driverId);
+        if (!verification) throw notFound();
+        if (verification !== 'pending') throw notPending(verification);
+        // After the driver check, so a malformed id answers exactly like an unknown one
+        if (!UUID.test(attemptId)) throw notFound();
+        const submitted = await this.drivers.submit(tx, attemptId, driverId, licenceQrText ?? null);
+        if (!submitted) {
+          const attempt = await this.drivers.attempt(tx, attemptId, driverId);
+          if (!attempt) throw notFound();
+          throw new ConflictException({
+            statusCode: HttpStatus.CONFLICT,
+            code: 'VERIFICATION_NOT_OPEN',
+            message: 'Verification attempt is not open',
+            // Under our drivers lock a row still pending_capture missed on its deadline alone, which the projection's
+            // now() can predate after a lock wait
+            attempt: attempt.status === 'pending_capture' ? { ...attempt, status: 'expired' } : attempt,
+          });
+        }
+        const held = await this.media.hold(tx, attemptId);
+        const missing = verificationMediaSlotSchema.options.filter((slot) => !held.includes(slot));
+        if (missing.length) {
+          throw new ConflictException({
+            statusCode: HttpStatus.CONFLICT,
+            code: 'VERIFICATION_MEDIA_INCOMPLETE',
+            message: 'Capture every slot before submitting',
+            missing,
+          });
+        }
+        await this.drivers.announce(tx, driverId);
+        return submitted;
+      },
+      { afterCommit: () => this.outbox.kick() },
+    );
   }
 
   // Staff review (admin), read on the caller's manager and written inside the admin's transaction, which holds the
@@ -158,6 +206,7 @@ export class DriversService {
         attempt: await this.drivers.reviewDetail(tx, id),
       });
     }
+    await this.media.retain(tx, id, decision.outcome);
     if (decision.outcome === 'approved') await this.drivers.approve(tx, driverId);
     else await this.drivers.announce(tx, driverId);
     return before;

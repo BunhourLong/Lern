@@ -39,3 +39,10 @@ export const VERIFICATION_MEDIA_RULES: Record<VerificationMediaSlot, { types: re
   driving_licence: PHOTO,
   selfie_video: { types: ['video/mp4', 'video/quicktime'], maxBytes: 15 * MIB },
 };
+
+// POST /drivers/me/verification/:id/submit. No media ids: the captures are the ones already bound to the attempt. The
+// licence QR text is inert: kept for staff as scanned, never fetched and never shown back to the driver.
+export const submitDriverVerificationSchema = z.strictObject({
+  licenceQrText: z.string().min(1).max(2048).regex(/^\P{Cc}*$/u).optional(),
+});
+export type SubmitDriverVerification = z.infer<typeof submitDriverVerificationSchema>;

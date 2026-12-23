@@ -134,6 +134,26 @@ export class DriversRepository {
     return moved === 1;
   }
 
+  // Called with the drivers row already locked (lockVerification). undefined = not the caller's open attempt. The deadline
+  // is the database clock at this statement: now() is frozen at the transaction start, before the lock wait.
+  async submit(tx: EntityManager, id: string, driverId: string, licenceQrText: string | null): Promise<DriverVerificationAttempt | undefined> {
+    const [rows] = await tx.query<[DriverVerificationAttempt[], number]>(
+      `UPDATE driver_verifications SET status = 'submitted', licence_qr_text = $3, updated_at = now()
+       WHERE id = $1 AND driver_id = $2 AND status = 'pending_capture' AND expires_at > clock_timestamp()
+       RETURNING ${ATTEMPT}`,
+      [id, driverId, licenceQrText],
+    );
+    return rows[0];
+  }
+
+  async attempt(m: EntityManager, id: string, driverId: string): Promise<DriverVerificationAttempt | undefined> {
+    const [row] = await m.query<DriverVerificationAttempt[]>(
+      `SELECT ${ATTEMPT} FROM driver_verifications WHERE id = $1 AND driver_id = $2`,
+      [id, driverId],
+    );
+    return row;
+  }
+
   // Lazy expiry; a submitted attempt waits for its decision and never expires
   async expireCaptures(tx: EntityManager, driverId: string): Promise<void> {
     await tx.query(

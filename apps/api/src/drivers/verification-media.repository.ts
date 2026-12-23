@@ -60,6 +60,29 @@ export class VerificationMediaRepository {
     return rows.map((r) => r.id);
   }
 
+  // Submit holds the captures for review: no deadline until the decision. The UPDATE row-locks them, so a capture the
+  // sweep claimed first isn't returned, even when that claim commits while this waits for it.
+  async hold(tx: EntityManager, attemptId: string): Promise<VerificationMediaSlot[]> {
+    const [rows] = await tx.query<[{ slot: VerificationMediaSlot }[], number]>(
+      `UPDATE verification_media SET purge_after = NULL WHERE attempt_id = $1 AND state = 'active' RETURNING slot`,
+      [attemptId],
+    );
+    return rows.map((r) => r.slot);
+  }
+
+  // M7.D1 A3: approved captures are due at once, refused ones a week after the decision; they stay active until the
+  // sweep takes them, so staff can still view a refused one.
+  // shortcut: the hourly media-purge sweep is the only timer, so approved captures wait up to one interval (the A3 SLA
+  // is 1 h); add a purge job on decision if the policy needs it faster.
+  async retain(tx: EntityManager, attemptId: string, outcome: 'approved' | 'rejected'): Promise<void> {
+    await tx.query(
+      `UPDATE verification_media SET purge_reason = $2::text,
+         purge_after = now() + CASE $2::text WHEN 'rejected' THEN interval '7 days' ELSE interval '0' END
+       WHERE attempt_id = $1 AND state = 'active'`,
+      [attemptId, outcome],
+    );
+  }
+
   // false = the sweep claimed the staged row first, so its object may already be gone
   async activate(tx: EntityManager, id: string): Promise<boolean> {
     const [, n] = await tx.query<[unknown, number]>(
