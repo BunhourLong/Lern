@@ -81,6 +81,13 @@ export function createKyc({
     now() - savedAt >
     Date.parse(attempt.expiresAt) - Date.parse(attempt.createdAt);
 
+  // What a killed capture left in the camera's folder
+  function sweep() {
+    try {
+      files.sweepCamera();
+    } catch {}
+  }
+
   function drop() {
     sending?.abort.abort();
     manifest = undefined;
@@ -89,6 +96,7 @@ export function createKyc({
     } catch {
       // Never blocks sign-out; the next open or clear tries again
     }
+    sweep();
     store.setState(emptyKyc());
   }
 
@@ -251,6 +259,7 @@ export function createKyc({
     open(id: string): void {
       if (userId === id) return; // already loaded, and an upload may be running
       userId = id;
+      sweep(); // not on the early return above: a capture may be running
       let saved: Manifest | undefined;
       try {
         saved = load();

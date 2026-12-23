@@ -315,6 +315,7 @@ const noCaptures = (): CaptureFiles => ({
   remove: () => undefined,
   discard: () => undefined,
   wipe: () => undefined,
+  sweepCamera: () => undefined,
   upload: async () => ({ status: 204, text: '' }),
 });
 

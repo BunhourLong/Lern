@@ -169,6 +169,11 @@ function world() {
       for (const k of [...disk.keys()])
         if (!k.startsWith('file:')) disk.delete(k);
     },
+    sweepCamera: () => {
+      step('sweepCamera');
+      for (const k of [...disk.keys()])
+        if (k.startsWith('file:///cache/Camera/')) disk.delete(k);
+    },
     async upload(slot, url, init: CaptureUpload) {
       const bytes = disk.get(slot)!;
       const id = url.split('/').at(-3)!;
@@ -851,6 +856,69 @@ it('never lets a file system error block sign-out, and wipes on the next open', 
   kyc.open(userB);
   expect(w.kept()).toEqual([]);
 });
+
+// What a killed process left in the camera's own folder
+const leftover = 'file:///cache/Camera/left.jpg';
+
+it('sweeps the camera folder on open, although the saved captures are good', async () => {
+  const { w, kyc } = await started();
+  w.server.offline = true;
+  take(kyc, 'national_id', w.shot('id'));
+  await settle();
+  w.disk.set(leftover, 'x');
+
+  w.app().kyc.open(userA);
+
+  expect(w.kept()).toEqual(['manifest', 'national_id']);
+});
+
+it('does not sweep on a second open of the same user: a capture may be running', async () => {
+  const { w, kyc } = await started();
+  w.disk.set(leftover, 'x');
+  kyc.open(userA);
+  expect(w.disk.has(leftover)).toBe(true);
+});
+
+it.each([
+  ['clear', async (_: ReturnType<typeof world>, kyc: Kyc) => kyc.clear()],
+  [
+    'a closed attempt',
+    async (w: ReturnType<typeof world>, kyc: Kyc) => {
+      w.server.attempt = attemptOf(1, 'rejected');
+      await kyc.refresh();
+    },
+  ],
+  [
+    'a new attempt',
+    async (w: ReturnType<typeof world>, kyc: Kyc) => {
+      w.server.attempt = attemptOf(2);
+      await kyc.refresh();
+    },
+  ],
+])('sweeps the camera folder on %s', async (_, close) => {
+  const { w, kyc } = await started();
+  w.disk.set(leftover, 'x');
+  await close(w, kyc);
+  expect(w.disk.has(leftover)).toBe(false);
+});
+
+it.each(['wipe', 'sweepCamera'] as const)(
+  'still does the other delete, and never throws, when %s fails',
+  async failing => {
+    const { w, kyc, signOut } = await started();
+    w.server.offline = true;
+    take(kyc, 'national_id', w.shot('id'));
+    await settle();
+    w.disk.set(leftover, 'x');
+    w.crash.add(failing);
+
+    const left = failing === 'wipe' ? ['manifest', 'national_id'] : [leftover];
+    expect(signOut).not.toThrow();
+    expect(w.kept()).toEqual(left); // before open, which sweeps on its own
+    expect(() => kyc.open(userB)).not.toThrow();
+    expect(w.kept()).toEqual(left);
+  },
+);
 
 it.each(['', 'a\nb', 'x'.repeat(2049)])(
   'drops licence QR text the server would refuse, and keeps the photo (%#)',

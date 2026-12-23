@@ -126,6 +126,7 @@ function fakeCaptures() {
     },
     discard: () => undefined,
     wipe: () => disk.clear(),
+    sweepCamera: () => undefined,
     upload: jest.fn(async () => ({ status: 204, text: '' })),
   };
   return { disk, files };

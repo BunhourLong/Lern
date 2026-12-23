@@ -16,6 +16,7 @@ export type CaptureFiles = {
   remove(slot: VerificationMediaSlot): void;
   discard(uri: string): void; // a camera file that was not kept
   wipe(): void;
+  sweepCamera(): void;
   upload(
     slot: VerificationMediaSlot,
     url: string,
@@ -49,6 +50,8 @@ export function expoCaptureFiles(): CaptureFiles {
     remove: slot => drop(file(slot)),
     discard: uri => drop(new File(uri)),
     wipe: () => drop(folder()),
+    // Where expo-camera writes every photo and video, on both platforms
+    sweepCamera: () => drop(new Directory(Paths.cache, 'Camera')),
     async upload(slot, url, { method, headers, signal }) {
       const { status, body } = await file(slot).upload(url, {
         httpMethod: method,

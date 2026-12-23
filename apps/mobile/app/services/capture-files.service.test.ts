@@ -102,6 +102,16 @@ it('discards a camera file, and wipes the whole folder even when absent', () => 
   expect(mockDisk.size).toBe(0);
 });
 
+it("sweeps expo-camera's own folder, even when absent", () => {
+  const files = expoCaptureFiles();
+  expect(() => files.sweepCamera()).not.toThrow();
+  files.writeManifest('{}');
+  mockDisk.set('file:///cache/Camera/a.jpg', 'x');
+  mockDisk.set('file:///cache/Camera/b.mov', 'y');
+  files.sweepCamera();
+  expect([...mockDisk.keys()]).toEqual(['file:///cache/kyc/manifest.json']);
+});
+
 it('uploads the raw bytes with PUT in a foreground session', async () => {
   mockUpload.mockResolvedValue({ status: 204, body: '', headers: {} });
   const { signal } = new AbortController();
