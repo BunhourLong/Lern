@@ -1,5 +1,22 @@
-import type { AdminDriverVerificationDetail, AdminDriverVerificationListPage } from '@lern/contracts';
-import { Body, Controller, Get, HttpCode, HttpStatus, Ip, Param, ParseUUIDPipe, Post, Query } from '@nestjs/common';
+import type { AdminDriverVerificationDetail, AdminDriverVerificationListPage, AdminVerificationMediaView } from '@lern/contracts';
+import {
+  Body,
+  Controller,
+  Get,
+  Header,
+  HttpCode,
+  HttpException,
+  HttpStatus,
+  Ip,
+  Param,
+  ParseUUIDPipe,
+  Post,
+  Query,
+  Req,
+  Res,
+  StreamableFile,
+} from '@nestjs/common';
+import type { IncomingMessage, ServerResponse } from 'node:http';
 import { ZodSerializerDto } from 'nestjs-zod';
 import { Idempotent } from '../shared/idempotency/idempotency.interceptor';
 import { AdminRoute, CurrentStaff, RequirePermission, type StaffSessionContext } from './admin.decorators';
@@ -8,13 +25,18 @@ import {
   AdminDriverVerificationDetailDto,
   AdminDriverVerificationListPageDto,
   AdminDriverVerificationListQueryDto,
+  AdminVerificationMediaParamsDto,
+  AdminVerificationMediaViewDto,
   ApproveDriverVerificationDto,
   RefuseDriverVerificationDto,
 } from './dto/admin-driver-verifications.dto';
 
-// Driver verification review, all under drivers.verify. The service re-checks it, and refuses the staff member's own
-// driver account, inside the decision's transaction (the route param is the attempt, not the driver). The ip is the
-// socket peer (see StaffAuthController).
+// Express's req.range (range-parser): -1 unsatisfiable, -2 malformed. Declared here: the api has no @types/express.
+type RangeRequest = IncomingMessage & { range(size: number): { start: number; end: number }[] | -1 | -2 };
+
+// Driver verification review under drivers.verify, the captures themselves under verification.media.view alone. The
+// service re-checks the permission, and refuses the staff member's own driver account, inside its transaction (the route
+// param is the attempt, not the driver). The ip is the socket peer (see StaffAuthController).
 @AdminRoute()
 @Controller('admin/driver-verifications')
 export class AdminDriverVerificationsController {
@@ -60,5 +82,53 @@ export class AdminDriverVerificationsController {
     @Ip() ip: string,
   ): Promise<AdminDriverVerificationDetail> {
     return this.verifications.refuse(s.staffUserId, id, body.reason, ip);
+  }
+
+  @Post(':id/media/:slot/view')
+  @HttpCode(HttpStatus.OK)
+  @RequirePermission('verification.media.view')
+  @Idempotent()
+  @ZodSerializerDto(AdminVerificationMediaViewDto)
+  viewMedia(
+    @CurrentStaff() s: StaffSessionContext,
+    @Param('id', ParseUUIDPipe) id: string,
+    @Param() { slot }: AdminVerificationMediaParamsDto,
+    @Ip() ip: string,
+  ): Promise<AdminVerificationMediaView> {
+    return this.verifications.viewMedia(s, id, slot, ip);
+  }
+
+  // Cache-Control: no-store comes from StaffAuthGuard
+  @Get(':id/media/:slot/content')
+  @RequirePermission('verification.media.view')
+  @Header('X-Content-Type-Options', 'nosniff')
+  @Header('Referrer-Policy', 'no-referrer')
+  @Header('Accept-Ranges', 'bytes')
+  async mediaContent(
+    @CurrentStaff() s: StaffSessionContext,
+    @Param('id', ParseUUIDPipe) id: string,
+    @Param() { slot }: AdminVerificationMediaParamsDto,
+    @Query('grant') grant: unknown,
+    @Req() req: RangeRequest,
+    @Res({ passthrough: true }) res: ServerResponse,
+  ): Promise<StreamableFile> {
+    const { bytes, contentType } = await this.verifications.mediaContent(s, id, slot, grant);
+    // shortcut: one whole capture (at most 15 MiB) is buffered per request, whatever the range, with no cap on parallel
+    // requests; stream ranges from the store when staff load needs it
+    // Another unit or several ranges get the whole file; range-parser calls a malformed bytes range unsatisfiable
+    const ranges = req.headers.range?.startsWith('bytes=') ? req.range(bytes.length) : undefined;
+    if (ranges === -1) {
+      res.setHeader('Content-Range', `bytes */${bytes.length}`);
+      const status = HttpStatus.REQUESTED_RANGE_NOT_SATISFIABLE;
+      throw new HttpException({ statusCode: status, code: 'MEDIA_RANGE_UNSATISFIABLE', message: 'Range is outside the capture' }, status);
+    }
+    let body = bytes;
+    if (Array.isArray(ranges) && ranges.length === 1) {
+      const [{ start, end }] = ranges;
+      res.statusCode = HttpStatus.PARTIAL_CONTENT;
+      res.setHeader('Content-Range', `bytes ${start}-${end}/${bytes.length}`);
+      body = bytes.subarray(start, end + 1);
+    }
+    return new StreamableFile(body, { type: contentType, disposition: 'inline', length: body.length });
   }
 }

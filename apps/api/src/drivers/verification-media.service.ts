@@ -2,17 +2,18 @@ import { VERIFICATION_MEDIA_RULES, type VerificationMediaSlot } from '@lern/cont
 import { BadRequestException, HttpException, HttpStatus, Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { createHash, randomUUID } from 'node:crypto';
 import type { IncomingMessage } from 'node:http';
-import { DataSource } from 'typeorm';
+import { DataSource, type EntityManager } from 'typeorm';
 import { bindIdempotentBody, peekIdempotentReplay, runIdempotentTx } from '../shared/idempotency/idempotency.interceptor';
 import { sniffMedia } from './domain/sniff-media';
 import { DriversRepository } from './drivers.repository';
-import { type ClaimedMedia, VerificationMediaRepository } from './verification-media.repository';
+import { type ClaimedMedia, VerificationMediaRepository, type ViewableAttempt } from './verification-media.repository';
 import { VerificationMediaStore } from './verification-media.store';
 
 export const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 // Far inside the 15-minute staging grace, so a put can't land after the sweep purged its row
 const PUT_TIMEOUT_MS = 60_000;
 const DELETE_TIMEOUT_MS = 10_000;
+const GET_TIMEOUT_MS = 30_000;
 const UPLOADS_PER_DRIVER = 2;
 const UPLOADS_PER_INSTANCE = 10;
 const PURGE_BATCH = 100;
@@ -21,7 +22,7 @@ const refuse = (status: HttpStatus, code: string, message: string) => new HttpEx
 const tooLarge = () => refuse(HttpStatus.PAYLOAD_TOO_LARGE, 'MEDIA_TOO_LARGE', 'Capture is larger than this slot allows');
 const unsupported = () => refuse(HttpStatus.UNSUPPORTED_MEDIA_TYPE, 'MEDIA_TYPE_UNSUPPORTED', 'Capture type is not accepted for this slot');
 const notOpen = () => refuse(HttpStatus.CONFLICT, 'VERIFICATION_NOT_OPEN', 'Verification attempt is not open for captures');
-const unavailable = () => refuse(HttpStatus.SERVICE_UNAVAILABLE, 'MEDIA_STORE_UNAVAILABLE', 'Capture could not be stored; try again');
+const unavailable = (verb = 'stored') => refuse(HttpStatus.SERVICE_UNAVAILABLE, 'MEDIA_STORE_UNAVAILABLE', `Capture could not be ${verb}; try again`);
 // Logs name a row and a slot, never bytes, keys or signed headers: fs errors carry the path, so only their code
 const reason = (err: unknown) => {
   const { code } = err as NodeJS.ErrnoException;
@@ -81,6 +82,19 @@ export class VerificationMediaService {
     } finally {
       release();
     }
+  }
+
+  // Staff review (the admin module checks who may): in the caller's transaction, or on its plain manager
+  view(m: EntityManager, attemptId: string, slot: VerificationMediaSlot): Promise<ViewableAttempt | undefined> {
+    return this.media.view(m, attemptId, slot);
+  }
+
+  // undefined = the object is gone (swept since the check, or past the bucket's own lifecycle)
+  read(id: string, slot: VerificationMediaSlot, objectKey: string): Promise<Buffer | undefined> {
+    return this.store.get(objectKey, AbortSignal.timeout(GET_TIMEOUT_MS)).catch((err: unknown) => {
+      this.logger.warn(`media ${id} (${slot}) not read: ${reason(err)}`);
+      throw unavailable('read');
+    });
   }
 
   // Taken before the first body byte, released when the request ends however it ends.

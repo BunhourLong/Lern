@@ -1,4 +1,4 @@
-import { mkdir, rm, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { dirname, resolve, sep } from 'node:path';
 import { requireLocalProvider } from '../shared/config/env';
 import { VerificationMediaStore } from './verification-media.store';
@@ -18,6 +18,15 @@ export class LocalVerificationMediaStore extends VerificationMediaStore {
     const path = this.path(key);
     await mkdir(dirname(path), { recursive: true, mode: 0o700 });
     await writeFile(path, bytes, { flag: 'wx', mode: 0o600, signal });
+  }
+
+  async get(key: string, signal: AbortSignal): Promise<Buffer | undefined> {
+    try {
+      return await readFile(this.path(key), { signal });
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code === 'ENOENT') return undefined;
+      throw err;
+    }
   }
 
   async delete(key: string): Promise<void> {

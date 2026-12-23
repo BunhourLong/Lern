@@ -47,3 +47,12 @@ export type ApproveDriverVerification = z.infer<typeof approveDriverVerification
 // Refuse: the reason is required and the driver sees it
 export const refuseDriverVerificationSchema = z.object({ reason: adminReasonSchema });
 export type RefuseDriverVerification = z.infer<typeof refuseDriverVerificationSchema>;
+
+// POST /admin/driver-verifications/:id/media/:slot/view. url is a path on this API that streams one capture; it works
+// only with the same staff session, until expiresAt.
+export const adminVerificationMediaViewSchema = z.object({
+  url: z.string(),
+  contentType: z.string(),
+  expiresAt: z.iso.datetime(),
+});
+export type AdminVerificationMediaView = z.infer<typeof adminVerificationMediaViewSchema>;

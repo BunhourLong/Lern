@@ -83,11 +83,23 @@ it('DELETEs signed, and counts a missing object (204 or 404) as deleted', async 
   expect(seen[0].headers.authorization).toBe(await expectedAuthorization(seen[0]));
 });
 
+it('GETs the bytes, signed, and answers undefined for a missing object', async () => {
+  const bytes = Buffer.from([0xff, 0xd8, 0xff, 9, 8, 7]);
+  answer = (res) => res.writeHead(200).end(bytes);
+  await expect(store.get(KEY, signal())).resolves.toEqual(bytes);
+  answer = (res) => res.writeHead(404).end('<Error><Code>NoSuchKey</Code></Error>');
+  await expect(store.get(KEY, signal())).resolves.toBeUndefined();
+  expect(seen.map((s) => [s.method, s.url])).toEqual([['GET', `/lern-verification/${KEY}`], ['GET', `/lern-verification/${KEY}`]]);
+  expect(seen[0].headers.authorization).toBe(await expectedAuthorization(seen[0]));
+});
+
 it.each([
   ['PUT 403', 403, () => store.put(KEY, Buffer.from('x'), 'image/jpeg', signal())],
   ['PUT 404', 404, () => store.put(KEY, Buffer.from('x'), 'image/jpeg', signal())],
   ['PUT 500', 500, () => store.put(KEY, Buffer.from('x'), 'image/jpeg', signal())],
   ['DELETE 503', 503, () => store.delete(KEY, signal())],
+  ['GET 403', 403, () => store.get(KEY, signal())],
+  ['GET 500', 500, () => store.get(KEY, signal())],
 ])('throws on %s after exactly one request, naming neither the key nor the secret', async (_name, status, call) => {
   answer = (res) => res.writeHead(status).end();
   const err = (await call().catch((e: unknown) => e)) as Error;
@@ -106,6 +118,10 @@ it('gives up when its signal times out on a store that never answers', async () 
   answer = () => undefined;
   await expect(store.put(KEY, Buffer.from('x'), 'image/jpeg', AbortSignal.timeout(100))).rejects.toMatchObject({ name: 'TimeoutError' });
   await expect(store.delete(KEY, AbortSignal.timeout(100))).rejects.toMatchObject({ name: 'TimeoutError' });
+  await expect(store.get(KEY, AbortSignal.timeout(100))).rejects.toMatchObject({ name: 'TimeoutError' });
+  // Headers then silence: the signal bounds the body too
+  answer = (res) => res.writeHead(200, { 'content-length': '10' }).write('x');
+  await expect(store.get(KEY, AbortSignal.timeout(100))).rejects.toMatchObject({ name: 'TimeoutError' });
 });
 
 it('addresses the bucket as a subdomain when path style is off', async () => {

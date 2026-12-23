@@ -7,7 +7,7 @@ import { AdminAuditController } from './admin-audit.controller';
 import { AdminAuditRepository } from './admin-audit.repository';
 import { AdminAuditService } from './admin-audit.service';
 import { AdminDriverVerificationsController } from './admin-driver-verifications.controller';
-import { AdminDriverVerificationsService } from './admin-driver-verifications.service';
+import { AdminDriverVerificationsService, MEDIA_GRANT_KEY } from './admin-driver-verifications.service';
 import { AdminDriversController } from './admin-drivers.controller';
 import { AdminDriversService } from './admin-drivers.service';
 import { AdminInvitesController } from './admin-invites.controller';
@@ -22,6 +22,7 @@ import { AdminStaffService } from './admin-staff.service';
 import { AdminUsersController } from './admin-users.controller';
 import { AdminUsersService } from './admin-users.service';
 import { DevStaffMfaProvider } from './dev-staff-mfa.provider';
+import { deriveMediaGrantKey } from './domain/media-grant';
 import { deriveMfaStateKey } from './domain/mfa-state';
 import { DUO_CLIENT, DuoStaffMfaProvider } from './duo-staff-mfa.provider';
 import { StaffAuthController } from './staff-auth.controller';
@@ -78,6 +79,7 @@ export class AdminModule {
         StaffAuthService,
         ...mfaProviders(config),
         { provide: MFA_STATE_KEY, useValue: deriveMfaStateKey(config.JWT_SECRET) },
+        { provide: MEDIA_GRANT_KEY, useValue: deriveMediaGrantKey(config.JWT_SECRET) },
         { provide: ADMIN_COOKIE_SECURE, useValue: config.ADMIN_COOKIE_SECURE },
         { provide: APP_GUARD, useClass: StaffAuthGuard },
       ],

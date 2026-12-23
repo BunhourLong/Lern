@@ -24,6 +24,19 @@ it('writes a private file (0600) under private directories (0700), never over an
   expect(readFileSync(path, 'latin1')).toBe('jpeg');
 });
 
+it('reads the bytes back, and answers undefined for a missing object', async () => {
+  const bytes = Buffer.from([0xff, 0xd8, 0xff, 0, 1, 2]);
+  await store.put(key, bytes, 'image/jpeg', signal());
+  await expect(store.get(key, signal())).resolves.toEqual(bytes);
+  await expect(store.get('verification/3f1c/selfie_video/none', signal())).resolves.toBeUndefined();
+});
+
+it('throws, rather than calling the object missing, when it cannot be read', async () => {
+  await store.put(key, Buffer.from('jpeg'), 'image/jpeg', signal());
+  // The parent of the key is a directory: reading it fails with something other than ENOENT
+  await expect(store.get(dirname(key), signal())).rejects.toThrow(/EISDIR/);
+});
+
 it('deletes, and counts a missing object as deleted', async () => {
   await store.put(key, Buffer.from('jpeg'), 'image/jpeg', signal());
   await store.delete(key);
@@ -34,6 +47,7 @@ it('deletes, and counts a missing object as deleted', async () => {
 it.each(['../outside', 'verification/../../outside', '/etc/passwd', ''])('refuses the key %p that leaves its root', async (bad) => {
   await expect(store.put(bad, Buffer.from('x'), 'image/jpeg', signal())).rejects.toThrow(/escapes/);
   await expect(store.delete(bad)).rejects.toThrow(/escapes/);
+  await expect(store.get(bad, signal())).rejects.toThrow(/escapes/);
 });
 
 it('refuses to start outside development and test', () => {

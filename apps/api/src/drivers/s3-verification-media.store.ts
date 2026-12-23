@@ -32,12 +32,24 @@ export class S3VerificationMediaStore extends VerificationMediaStore {
     return this.send('PUT', key, signal, { body: new Uint8Array(bytes), headers: { 'content-type': contentType, 'x-amz-content-sha256': sha256 } });
   }
 
+  async get(key: string, signal: AbortSignal): Promise<Buffer | undefined> {
+    const res = await this.request('GET', key, signal);
+    if (res.ok) return Buffer.from(await res.arrayBuffer());
+    await res.body?.cancel();
+    if (res.status === 404) return undefined;
+    throw new Error(`media store GET answered ${res.status}`);
+  }
+
   delete(key: string, signal: AbortSignal): Promise<void> {
     return this.send('DELETE', key, signal);
   }
 
-  private async send(method: 'PUT' | 'DELETE', key: string, signal: AbortSignal, init: RequestInit = {}): Promise<void> {
-    const res = await this.client.fetch(new URL(key, this.base).toString(), { ...init, method, signal, redirect: 'error' });
+  private request(method: 'GET' | 'PUT' | 'DELETE', key: string, signal: AbortSignal, init: RequestInit = {}): Promise<Response> {
+    return this.client.fetch(new URL(key, this.base).toString(), { ...init, method, signal, redirect: 'error' });
+  }
+
+  private async send(method: 'PUT' | 'DELETE', key: string, signal: AbortSignal, init?: RequestInit): Promise<void> {
+    const res = await this.request(method, key, signal, init);
     await res.body?.cancel();
     // S3 answers a DELETE of a missing key with 204; other stores may say 404
     if (!res.ok && !(method === 'DELETE' && res.status === 404)) throw new Error(`media store ${method} answered ${res.status}`);
