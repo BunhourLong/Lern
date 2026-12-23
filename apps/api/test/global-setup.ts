@@ -1,5 +1,6 @@
 import { randomBytes } from 'node:crypto';
-import { readFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { PostgreSqlContainer } from '@testcontainers/postgresql';
 import { RedisContainer } from '@testcontainers/redis';
@@ -26,6 +27,9 @@ export default async function globalSetup(): Promise<void> {
   process.env.PUSH_PROVIDER = 'dev';
   process.env.KYC_PROVIDER = 'manual';
   process.env.JWT_SECRET = randomBytes(48).toString('base64');
+  // A private temp dir per run; suites that check files pass their own
+  process.env.MEDIA_STORE_PROVIDER = 'local';
+  process.env.MEDIA_LOCAL_DIR = mkdtempSync(join(tmpdir(), 'lern-media-'));
 
   const ds = await createDataSource(process.env.DATABASE_URL).initialize();
   try {

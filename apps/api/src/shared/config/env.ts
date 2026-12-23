@@ -1,4 +1,5 @@
 import { appVersionSchema, storeUrlSchema } from '@lern/contracts';
+import { isAbsolute } from 'node:path';
 import { z } from 'zod';
 
 const isLocal = (mode: string | undefined) => mode === 'development' || mode === 'test';
@@ -81,6 +82,18 @@ const Env = z.object({
   DUO_REDIRECT_URL: z.url({ protocol: /^https?$/ }).optional(),
   // false only for local http; browsers drop Secure cookies there
   ADMIN_COOKIE_SECURE: z.stringbool().default(true),
+  // No default: local keeps identity captures on this machine's disk, so each deploy must choose (M7.D1 A1/A2)
+  MEDIA_STORE_PROVIDER: z.enum(['local', 's3']),
+  MEDIA_LOCAL_DIR: z.string().refine(isAbsolute, 'Must be an absolute path').optional(),
+  // Any S3-compatible private bucket (Cloudflare R2, AWS S3), signed with SigV4
+  S3_ENDPOINT: z.url({ protocol: /^https?$/ }).optional(),
+  S3_REGION: z.string().min(1).optional(),
+  S3_BUCKET: z.string().regex(/^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$/).optional(),
+  S3_ACCESS_KEY_ID: z.string().min(1).optional(),
+  S3_SECRET_ACCESS_KEY: z.string().min(1).optional(),
+  S3_FORCE_PATH_STYLE: z.stringbool().default(true),
+  // Deletes captures that are due (orphans, retakes, expired attempts); hourly per M7.D1 A3; 0 = off
+  MEDIA_PURGE_INTERVAL_MS: z.coerce.number().int().min(0).default(3600000),
 }).refine((env) => env.OTP_PROVIDER !== 'telegram' || env.TELEGRAM_GATEWAY_TOKEN, {
   message: 'Required when OTP_PROVIDER is telegram',
   path: ['TELEGRAM_GATEWAY_TOKEN'],
@@ -111,6 +124,20 @@ const Env = z.object({
   }
   if (env.ADMIN_ENABLED && env.STAFF_MFA_PROVIDER === 'duo' && !env.DUO_REDIRECT_URL?.startsWith('https://')) {
     ctx.addIssue({ code: 'custom', path: ['DUO_REDIRECT_URL'], message: 'Must be https outside development and test' });
+  }
+  if (env.MEDIA_STORE_PROVIDER === 'local') {
+    ctx.addIssue({ code: 'custom', path: ['MEDIA_STORE_PROVIDER'], message: 'local requires NODE_ENV=development or test, not allowed in production' });
+  }
+  if (env.MEDIA_STORE_PROVIDER === 's3' && env.S3_ENDPOINT && !env.S3_ENDPOINT.startsWith('https://')) {
+    ctx.addIssue({ code: 'custom', path: ['S3_ENDPOINT'], message: 'Must be https outside development and test' });
+  }
+}).superRefine((env, ctx) => {
+  const required =
+    env.MEDIA_STORE_PROVIDER === 'local'
+      ? (['MEDIA_LOCAL_DIR'] as const)
+      : (['S3_ENDPOINT', 'S3_REGION', 'S3_BUCKET', 'S3_ACCESS_KEY_ID', 'S3_SECRET_ACCESS_KEY'] as const);
+  for (const key of required) {
+    if (!env[key]) ctx.addIssue({ code: 'custom', path: [key], message: `Required when MEDIA_STORE_PROVIDER is ${env.MEDIA_STORE_PROVIDER}` });
   }
 }).refine((env) => !env.ADMIN_ENABLED || env.STAFF_MFA_PROVIDER !== undefined, {
   message: 'Required when ADMIN_ENABLED is true',
