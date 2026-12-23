@@ -1,7 +1,7 @@
 import type { Me, Role } from '@lern/contracts';
 import { Injectable, NotFoundException } from '@nestjs/common';
 import type { EntityManager } from 'typeorm';
-import { UsersRepository } from './users.repository';
+import { type StaffUserView, UsersRepository } from './users.repository';
 
 @Injectable()
 export class UsersService {
@@ -22,6 +22,11 @@ export class UsersService {
 
   roles(tx: EntityManager, userId: string): Promise<Role[]> {
     return this.users.roles(tx, userId);
+  }
+
+  // Carries the full phone: the caller masks it, or audits the reveal
+  findForStaff(by: { id: string } | { phone: string }, tx?: EntityManager): Promise<StaffUserView | undefined> {
+    return this.users.findForStaff(by, tx);
   }
 
   async me(userId: string): Promise<Me> {

@@ -28,6 +28,10 @@ export class NotificationsService implements OnApplicationBootstrap {
     return this.tokens.register(userId, device);
   }
 
+  devices(userId: string) {
+    return this.tokens.devices(userId);
+  }
+
   // Called inside the outbox claim's transaction (invariant 7): if this fails, the rows stay and are sent again.
   // BullMQ waits for Redis without limit, so a stall has to fail too, or it would hold the transaction open.
   async enqueue(events: OutboxEvent[]): Promise<void> {

@@ -4,6 +4,7 @@ import { APP_GUARD } from '@nestjs/core';
 import { OutboxModule } from '../outbox/outbox.module';
 import { RidesModule } from '../rides/rides.module';
 import type { Config } from '../shared/config/env';
+import { UsersModule } from '../users/users.module';
 import { AdminAuditController } from './admin-audit.controller';
 import { AdminAuditRepository } from './admin-audit.repository';
 import { AdminAuditService } from './admin-audit.service';
@@ -21,6 +22,7 @@ import { AdminStaffController } from './admin-staff.controller';
 import { AdminStaffRepository } from './admin-staff.repository';
 import { AdminStaffService } from './admin-staff.service';
 import { AdminUsersController } from './admin-users.controller';
+import { AdminUsersRepository } from './admin-users.repository';
 import { AdminUsersService } from './admin-users.service';
 import { DevStaffMfaProvider } from './dev-staff-mfa.provider';
 import { deriveMediaGrantKey } from './domain/media-grant';
@@ -53,7 +55,7 @@ export class AdminModule {
     return {
       module: AdminModule,
       // DriversService and MatchingService come from their configured global modules.
-      imports: [OutboxModule, RidesModule],
+      imports: [OutboxModule, RidesModule, UsersModule],
       controllers: [
         StaffAuthController,
         AdminRolesController,
@@ -69,6 +71,7 @@ export class AdminModule {
         AdminAuditService,
         AdminDriverVerificationsService,
         AdminDriversService,
+        AdminUsersRepository,
         AdminUsersService,
         AdminInvitesRepository,
         AdminInvitesService,
