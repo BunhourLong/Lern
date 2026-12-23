@@ -2,10 +2,12 @@ import {
   DRIVER_CONNECTIVITY_EVENT,
   DRIVER_LOCATION_EVENT,
   DRIVER_POSITION_EVENT,
+  DRIVER_UPDATED_EVENT,
   type DriverConnectivity,
   driverConnectivitySchema,
   type DriverPosition,
   driverPositionSchema,
+  driverUpdatedSchema,
   type LocationPoint,
   locationResultSchema,
   OFFER_UPDATED_EVENT,
@@ -25,6 +27,7 @@ export type SocketHandlers = {
   onOffer(offer: Offer): void;
   onPosition(position: DriverPosition): void;
   onConnectivity(connectivity: DriverConnectivity): void;
+  onDriverUpdated(): void; // a nudge with no data: the caller re-reads the profile
   onRejected(event: string, raw: unknown): void; // a payload the contract refused
   onRaw(event: string, payload?: unknown): void; // everything seen, before validation (debug log)
 };
@@ -82,6 +85,7 @@ export function connectSocket({
     driverConnectivitySchema,
     handlers.onConnectivity,
   );
+  on(DRIVER_UPDATED_EVENT, driverUpdatedSchema, handlers.onDriverUpdated);
   let closed = false;
   // One re-auth per connection attempt: a server that refuses a freshly refreshed token must not make this loop
   let reauthed = false;

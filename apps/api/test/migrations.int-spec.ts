@@ -282,6 +282,27 @@ it('runs every migration up, down and up again', async () => {
       { indexname: 'verification_media_pkey' },
       { indexname: 'verification_media_purge_due_idx' },
     ]);
+    // The driver's refusal reason (M7.A5c), up, down and up again over these rows: an old refused row survives with none,
+    // the list and the rejected-only rule are the database's, and down refuses once a row has a code
+    const setCode = (code: string | null, status = 'rejected') =>
+      ds.query('UPDATE driver_verifications SET refusal_reason = $2 WHERE driver_id = $1 AND status = $3', [kycUserId, code, status]);
+    const codeColumn = () =>
+      ds.query(`SELECT column_name FROM information_schema.columns WHERE table_name = 'driver_verifications' AND column_name = 'refusal_reason'`);
+    await ds.undoLastMigration(); // refusal reason
+    expect(await codeColumn()).toEqual([]);
+    await ds.runMigrations();
+    expect(await ds.query(`SELECT refusal_reason FROM driver_verifications WHERE driver_id = $1 AND status = 'rejected'`, [kycUserId])).toEqual([
+      { refusal_reason: null },
+    ]);
+    await expect(setCode('face_mismatch')).rejects.toThrow(/driver_verifications_refusal_reason_check/);
+    await expect(setCode('other', 'expired')).rejects.toThrow(/driver_verifications_refusal_reason_rejected/);
+    await setCode('selfie_unclear');
+    await expect(ds.undoLastMigration()).rejects.toThrow(/refusal reasons/);
+    expect(await codeColumn()).toHaveLength(1);
+    await setCode(null);
+    await ds.undoLastMigration(); // refusal reason, so the next refused down is the purge reasons'
+    expect(await codeColumn()).toEqual([]);
+
     // The decision reasons (M7.2), up, down and up again over these rows: down refuses while a row records one, since
     // the older CHECK can't hold it and rewriting it would falsify the deletion record
     for (const reason of ['approved', 'rejected']) {
@@ -293,6 +314,7 @@ it('runs every migration up, down and up again', async () => {
     await expect(capture('k5', 'driving_licence', 'image/jpeg', 'staging', 'approved')).rejects.toThrow(/verification_media_purge_reason_check/);
     await ds.runMigrations();
     expect(await ds.query(`SELECT count(*)::int AS n FROM verification_media`)).toEqual([{ n: 3 }]);
+    await ds.undoLastMigration(); // refusal reason
     await ds.undoLastMigration(); // media purge reasons, so the refused down below is the table's
     await expect(ds.undoLastMigration()).rejects.toThrow(/unpurged/);
     expect(await ds.query(`SELECT count(*)::int AS n FROM verification_media`)).toEqual([{ n: 3 }]);
@@ -326,6 +348,7 @@ it('runs every migration up, down and up again', async () => {
       { staff_user_id: ownerId, slug: 'super_admin' },
       { staff_user_id: oldOwner, slug: 'super_admin' },
     ].sort((a, b) => (a.staff_user_id < b.staff_user_id ? -1 : 1)));
+    await ds.undoLastMigration(); // refusal reason
     await ds.undoLastMigration(); // media purge reasons
     await ds.undoLastMigration(); // verification_media
     await ds.undoLastMigration(); // staff ride attribution
@@ -391,7 +414,8 @@ it('runs every migration up, down and up again', async () => {
     await ds.runMigrations();
 
     // A ride completed before the ledger owes its commission, dated at its completed event; a cancelled one owes
-    // nothing. Undo ten times: media purge reasons, verification media, staff ride attribution, driver verifications, RBAC, staff auth, history indexes, ratings, the ledger's driver index, driver_ledger_entries (each new migration adds one undo here).
+    // nothing. Undo eleven times: refusal reason, media purge reasons, verification media, staff ride attribution, driver verifications, RBAC, staff auth, history indexes, ratings, the ledger's driver index, driver_ledger_entries (each new migration adds one undo here).
+    await ds.undoLastMigration(); // refusal reason
     await ds.undoLastMigration(); // media purge reasons
     await ds.undoLastMigration();
     await ds.undoLastMigration();
@@ -437,8 +461,9 @@ it('runs every migration up, down and up again', async () => {
     await expect(ds.query(entry, [ledgerDriverId, cancelledId, 'payout', 100])).rejects.toThrow(/driver_ledger_entries_kind_check/);
 
     // A ride booked before commission snapshots gets 15% of trip + surge from its quote's lines, rounded up once,
-    // plus the whole fee: (10100 + 5000) × 15% = 2265 → 2300, + 500. Cards read 1500 bp. Undo eleven times: media purge reasons, verification media, staff ride attribution, driver verifications, RBAC, staff auth, history indexes,
+    // plus the whole fee: (10100 + 5000) × 15% = 2265 → 2300, + 500. Cards read 1500 bp. Undo twelve times: refusal reason, media purge reasons, verification media, staff ride attribution, driver verifications, RBAC, staff auth, history indexes,
     // ratings, the ledger's driver index, driver_ledger_entries, rides_commission (each new migration adds one undo here).
+    await ds.undoLastMigration(); // refusal reason
     await ds.undoLastMigration(); // media purge reasons
     await ds.undoLastMigration();
     await ds.undoLastMigration();
@@ -499,8 +524,9 @@ it('runs every migration up, down and up again', async () => {
     await expect(ds.query(ride, ['+85510000011', cutQuoteId, 1500, 15_700])).rejects.toThrow(/check constraint/);
 
     // A quote priced before surge reads 1.0x and receipt lines from its own card's fee (500 here, so a backfill
-    // that ignored the card would show). Undo twelve times: media purge reasons, verification media, staff ride attribution, driver verifications, RBAC, staff auth, history indexes, ratings, the ledger's driver index,
+    // that ignored the card would show). Undo thirteen times: refusal reason, media purge reasons, verification media, staff ride attribution, driver verifications, RBAC, staff auth, history indexes, ratings, the ledger's driver index,
     // driver_ledger_entries, rides_commission, quotes_surge (each new migration adds one undo here).
+    await ds.undoLastMigration(); // refusal reason
     await ds.undoLastMigration(); // media purge reasons
     await ds.undoLastMigration();
     await ds.undoLastMigration();
@@ -529,8 +555,9 @@ it('runs every migration up, down and up again', async () => {
     ]);
 
     // A quote priced before rate cards existed points at the seeded card of its vehicle type afterwards, and
-    // reads duration 0, the duration it was priced with. Undo fifteen times: media purge reasons, verification media, staff ride attribution, driver verifications, RBAC, staff auth, history indexes, ratings, the ledger's driver index,
+    // reads duration 0, the duration it was priced with. Undo sixteen times: refusal reason, media purge reasons, verification media, staff ride attribution, driver verifications, RBAC, staff auth, history indexes, ratings, the ledger's driver index,
     // driver_ledger_entries, rides_commission, quotes_surge, the created_at index, quotes.duration_s, then rate cards (each new migration adds one undo here).
+    await ds.undoLastMigration(); // refusal reason
     await ds.undoLastMigration(); // media purge reasons
     await ds.undoLastMigration();
     await ds.undoLastMigration();
@@ -559,8 +586,9 @@ it('runs every migration up, down and up again', async () => {
     ]);
 
     // A phone registered before the locale column existed must read English after the migration.
-    // Undo sixteen times: media purge reasons, verification media, staff ride attribution, driver verifications, RBAC, staff auth, history indexes, ratings, the ledger's driver index, driver_ledger_entries, rides_commission, quotes_surge,
+    // Undo seventeen times: refusal reason, media purge reasons, verification media, staff ride attribution, driver verifications, RBAC, staff auth, history indexes, ratings, the ledger's driver index, driver_ledger_entries, rides_commission, quotes_surge,
     // the created_at index, quotes.duration_s, rate cards, then the locale column (each new migration adds one undo here).
+    await ds.undoLastMigration(); // refusal reason
     await ds.undoLastMigration(); // media purge reasons
     await ds.undoLastMigration();
     await ds.undoLastMigration();
@@ -583,6 +611,7 @@ it('runs every migration up, down and up again', async () => {
     expect(await ds.query('SELECT locale FROM device_tokens WHERE token = $1', ['pre-locale-token'])).toEqual([{ locale: 'en' }]);
     // Real rider and driver events from before the migration survive both directions.
     const legacy = () => ds.query('SELECT actor, actor_id FROM ride_events WHERE ride_id = $1', [cancelledId]);
+    await ds.undoLastMigration(); // refusal reason
     await ds.undoLastMigration(); // media purge reasons
     await ds.undoLastMigration(); // verification_media
     await ds.undoLastMigration();
@@ -606,6 +635,7 @@ it('runs every migration up, down and up again', async () => {
     ]) await expect(invalid()).rejects.toThrow(/check constraint/);
     await expect(record('admin', null, ledgerDriverId)).rejects.toThrow(/foreign key/);
     await record('admin', null, operator);
+    await ds.undoLastMigration(); // refusal reason
     await ds.undoLastMigration(); // media purge reasons
     await ds.undoLastMigration(); // verification_media, so the refused down below is the attribution's
     await expect(ds.undoLastMigration()).rejects.toThrow(/check constraint/);

@@ -1,7 +1,12 @@
 import { z } from 'zod';
 import { adminReasonSchema } from './admin-rbac.schema';
 import { driverVerificationSchema } from './driver.schema';
-import { driverVerificationStatusSchema, kycProviderSchema, livenessPromptSchema } from './driver-verification.schema';
+import {
+  driverVerificationStatusSchema,
+  kycProviderSchema,
+  livenessPromptSchema,
+  verificationRefusalReasonSchema,
+} from './driver-verification.schema';
 
 // GET /admin/driver-verifications: the attempts waiting for a decision (submitted), oldest first. Times are ISO-8601 UTC
 // in ms; cursor is an opaque token the server made.
@@ -33,7 +38,9 @@ export const adminDriverVerificationDetailSchema = adminDriverVerificationItemSc
   livenessPrompt: livenessPromptSchema.nullable(),
   licenceQrText: z.string().nullable(),
   expiresAt: z.iso.datetime(),
+  // The staff note on a refusal; the driver reads refusalReason only (null on rows refused before it existed)
   decisionReason: z.string().nullable(),
+  refusalReason: verificationRefusalReasonSchema.nullish(),
   decidedBy: z.uuid().nullable(),
   decidedAt: z.iso.datetime().nullable(),
   driver: z.object({ userId: z.uuid(), verification: driverVerificationSchema }),
@@ -44,8 +51,11 @@ export type AdminDriverVerificationDetail = z.infer<typeof adminDriverVerificati
 export const approveDriverVerificationSchema = z.object({ reason: adminReasonSchema.optional() });
 export type ApproveDriverVerification = z.infer<typeof approveDriverVerificationSchema>;
 
-// Refuse: the reason is required and the driver sees it
-export const refuseDriverVerificationSchema = z.object({ reason: adminReasonSchema });
+// Refuse: reason is a required staff-only note; the driver reads refusalReason. An older admin tab sends none.
+export const refuseDriverVerificationSchema = z.object({
+  reason: adminReasonSchema,
+  refusalReason: verificationRefusalReasonSchema.default('other'),
+});
 export type RefuseDriverVerification = z.infer<typeof refuseDriverVerificationSchema>;
 
 // POST /admin/driver-verifications/:id/media/:slot/view. url is a path on this API that streams one capture; it works

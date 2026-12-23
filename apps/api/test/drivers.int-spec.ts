@@ -47,7 +47,13 @@ describe('POST /drivers/me', () => {
     const rider = await login();
     const res = await apply(rider);
     expect(res.status).toBe(HttpStatus.CREATED);
-    expect(res.body).toEqual({ vehicleType: 'remork', plate: 'PP 2A-1234', verification: 'pending', availability: 'offline' });
+    expect(res.body).toEqual({
+      vehicleType: 'remork',
+      plate: 'PP 2A-1234',
+      verification: 'pending',
+      availability: 'offline',
+      guidance: { reason: null, nextStep: 'start_check', retryAt: null },
+    });
     expect((await http().get('/drivers/me').set(auth(rider))).body).toEqual(res.body);
     const driver = await refresh(rider);
     const { roles } = (await http().get('/me').set(auth(driver))).body as { roles: string[] };

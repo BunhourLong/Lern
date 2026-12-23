@@ -10,6 +10,7 @@ import type {
   DriverVerificationAttempt,
   Earnings,
   EarningsQuery,
+  VerificationRefusalReason,
 } from '@lern/contracts';
 import { verificationMediaSlotSchema } from '@lern/contracts';
 import {
@@ -27,6 +28,7 @@ import { runIdempotentTx } from '../shared/idempotency/idempotency.interceptor';
 import type { KeysetCursor } from '../shared/pagination/cursor';
 import { OutboxService } from '../outbox/outbox.service';
 import { UsersService } from '../users/users.service';
+import { driverGuidance } from './domain/driver-guidance';
 import { DRIVERS_CONFIG, type DriversConfig } from './drivers.config';
 import { DriversRepository } from './drivers.repository';
 import { KycProvider } from './kyc.provider';
@@ -69,17 +71,17 @@ export class DriversService {
   // Profile and role in one transaction: never a driver row without the role, or the reverse
   async apply(userId: string, input: ApplyDriver): Promise<DriverProfile> {
     return runIdempotentTx(this.db, async (tx) => {
-      const created = await this.drivers.insert(tx, userId, input);
-      if (!created) throw new ConflictException('Already applied to drive');
+      if (!(await this.drivers.insert(tx, userId, input))) throw new ConflictException('Already applied to drive');
       await this.users.grantRole(tx, userId, 'driver');
-      return created;
+      return this.profile(userId, tx);
     });
   }
 
-  async profile(userId: string): Promise<DriverProfile> {
-    const profile = await this.drivers.find(userId);
-    if (!profile) throw new NotFoundException('Not a driver');
-    return profile;
+  async profile(userId: string, tx?: EntityManager): Promise<DriverProfile> {
+    const found = await this.drivers.find(userId, ATTEMPTS_PER_DAY, tx);
+    if (!found) throw new NotFoundException('Not a driver');
+    const { attempt, retryAt, ...profile } = found;
+    return { ...profile, guidance: driverGuidance({ verification: profile.verification, attempt, retryAt }) };
   }
 
   async earnings(userId: string, query: EarningsQuery): Promise<Earnings> {
@@ -102,9 +104,10 @@ export class DriversService {
         await this.drivers.expireCaptures(tx, userId);
         const open = await this.drivers.openAttempt(tx, userId);
         if (open) throw inProgress(open);
-        if ((await this.drivers.attemptsInLastDay(tx, userId)) >= ATTEMPTS_PER_DAY) {
+        const retryAt = await this.drivers.retryAt(tx, userId, ATTEMPTS_PER_DAY);
+        if (retryAt) {
           throw new HttpException(
-            { statusCode: HttpStatus.TOO_MANY_REQUESTS, code: 'VERIFICATION_ATTEMPT_LIMIT', message: 'Too many verification attempts today' },
+            { statusCode: HttpStatus.TOO_MANY_REQUESTS, code: 'VERIFICATION_ATTEMPT_LIMIT', message: 'Too many verification attempts today', retryAt },
             HttpStatus.TOO_MANY_REQUESTS,
           );
         }
@@ -184,21 +187,21 @@ export class DriversService {
   }
 
   // Decides a submitted attempt; returns the driver's verification before it. Approval also verifies the driver, so it
-  // needs them pending; a refusal only closes the attempt (the driver stays as they are and may start again), and its
-  // reason is what the driver reads. Lock order as in startVerification: the drivers row, then the attempt.
+  // needs them pending; a refusal only closes the attempt (the driver stays as they are and may start again). The driver
+  // reads its refusalReason, never the staff note. Lock order as in startVerification: the drivers row, then the attempt.
   async decideVerification(
     tx: EntityManager,
     id: string,
     driverId: string,
     staffUserId: string,
-    decision: { outcome: 'approved' } | { outcome: 'rejected'; reason: string },
+    decision: { outcome: 'approved' } | { outcome: 'rejected'; reason: string; refusalReason: VerificationRefusalReason },
   ): Promise<DriverVerification> {
     const before = (await this.drivers.lockVerification(tx, driverId))!; // the attempt's FK keeps the row
     if (decision.outcome === 'approved' && before !== 'pending') {
       throw new ConflictException({ statusCode: HttpStatus.CONFLICT, code: 'DRIVER_NOT_PENDING', message: 'Driver is not waiting for verification', verification: before });
     }
-    const reason = decision.outcome === 'rejected' ? decision.reason : null;
-    if (!(await this.drivers.decide(tx, id, driverId, decision.outcome, staffUserId, reason))) {
+    const [note, refusalReason] = decision.outcome === 'rejected' ? [decision.reason, decision.refusalReason] : [null, null];
+    if (!(await this.drivers.decide(tx, id, driverId, decision.outcome, staffUserId, note, refusalReason))) {
       throw new ConflictException({
         statusCode: HttpStatus.CONFLICT,
         code: 'VERIFICATION_NOT_SUBMITTED',

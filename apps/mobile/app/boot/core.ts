@@ -382,6 +382,9 @@ export function createCore({
         onOffer: offer => activeRide.getState().applyOffer(offer),
         onPosition: position => activeRide.getState().applyPosition(position),
         onConnectivity: c => activeRide.getState().applyConnectivity(c),
+        onDriverUpdated: () => {
+          refreshAvailability();
+        },
         onRejected: event =>
           console.warn(`dropped a malformed ${event} payload`),
       },

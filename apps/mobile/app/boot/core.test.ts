@@ -1,4 +1,5 @@
 import {
+  DRIVER_UPDATED_EVENT,
   type DriverProfile,
   IDEMPOTENCY_KEY_HEADER,
   OFFER_UPDATED_EVENT,
@@ -2372,6 +2373,70 @@ describe('identity check', () => {
       'POST /auth/logout': () => ({ status: 204 }),
       ...extra,
     });
+  // The server's nudge carries nothing: the app re-reads and applies what it finds
+  it.each(['a suspension', 'a refusal'])(
+    're-reads the profile once on driver:updated and applies %s',
+    async change => {
+      let changed = false;
+      const s = server(
+        pendingRoutes({
+          'GET /drivers/me': () => ({
+            status: 200,
+            body:
+              changed && change === 'a suspension'
+                ? { ...pendingProfile, verification: 'suspended' }
+                : pendingProfile,
+          }),
+          [getAttempt]: () => ({
+            status: 200,
+            body: changed ? { ...attempt, status: 'rejected' } : attempt,
+          }),
+        }),
+      );
+      const f = fakeIo();
+      const core = createCore(deps(s, f, pair.refreshToken));
+      await core.boot();
+      f.fire('connect');
+      await settle();
+      expect(core.stores.kyc.getState().attempt?.status).toBe(
+        'pending_capture',
+      );
+      const before = s.calls.length;
+
+      changed = true;
+      f.fire(DRIVER_UPDATED_EVENT, {});
+      await settle();
+
+      expect(
+        s.calls.slice(before).filter(call => call === 'GET /drivers/me'),
+      ).toHaveLength(1);
+      if (change === 'a suspension') {
+        expect(core.stores.driverMode.getState().verification).toBe(
+          'suspended',
+        );
+        expect(core.stores.kyc.getState().attempt).toBeNull();
+      } else {
+        expect(core.stores.kyc.getState().attempt?.status).toBe('rejected');
+      }
+    },
+  );
+
+  it('reads nothing for a driver:updated that arrives after sign-out', async () => {
+    const s = server(pendingRoutes());
+    const f = fakeIo();
+    const core = createCore(deps(s, f, pair.refreshToken));
+    await core.boot();
+    f.fire('connect');
+    await settle();
+    await core.signOut();
+    const before = s.calls.length;
+
+    f.fire(DRIVER_UPDATED_EVENT, {});
+    await settle();
+
+    expect(s.calls).toHaveLength(before);
+  });
+
   const saved = (userId = me.id) =>
     JSON.stringify({
       userId,

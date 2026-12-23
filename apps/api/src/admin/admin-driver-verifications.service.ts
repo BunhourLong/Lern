@@ -4,6 +4,7 @@ import type {
   AdminDriverVerificationListQuery,
   AdminPermission,
   AdminVerificationMediaView,
+  RefuseDriverVerification,
   VerificationMediaSlot,
 } from '@lern/contracts';
 import { ForbiddenException, HttpException, HttpStatus, Inject, Injectable, NotFoundException, UnauthorizedException } from '@nestjs/common';
@@ -24,7 +25,7 @@ const GRANT_TTL_S = 120;
 const refuse = (status: HttpStatus, code: string, message: string) => new HttpException({ statusCode: status, code, message }, status);
 const gone = () => refuse(HttpStatus.GONE, 'MEDIA_GONE', 'Capture is no longer available');
 
-type Decision = { outcome: 'approved'; note?: string } | { outcome: 'rejected'; reason: string };
+type Decision = { outcome: 'approved'; note?: string } | ({ outcome: 'rejected' } & RefuseDriverVerification);
 
 // Staff review of driver verification attempts. A decision or a media view takes the staff locks (the actor's account, then its roles,
 // shared) and re-reads the actor's live permissions. A decision then lets DriversService lock the driver and decide; the
@@ -61,8 +62,8 @@ export class AdminDriverVerificationsService {
     return this.decide(actorId, id, { outcome: 'approved', note }, ip);
   }
 
-  refuse(actorId: string, id: string, reason: string, ip: string): Promise<AdminDriverVerificationDetail> {
-    return this.decide(actorId, id, { outcome: 'rejected', reason }, ip);
+  refuse(actorId: string, id: string, refusal: RefuseDriverVerification, ip: string): Promise<AdminDriverVerificationDetail> {
+    return this.decide(actorId, id, { outcome: 'rejected', ...refusal }, ip);
   }
 
   // A short link to one capture, bound to this staff session, and the audit line for the view. Nothing changes on the
@@ -158,11 +159,15 @@ export class AdminDriverVerificationsService {
         permission: 'drivers.verify',
         targetType: 'driver_verification',
         targetId: id,
-        // The approval note stays here: only a refusal's reason reaches the driver
+        // Both notes are staff only; what the driver reads of a refusal is its refusalReason
         reason: decision.outcome === 'approved' ? (decision.note ?? null) : decision.reason,
         ip,
         before: { status: 'submitted', driverVerification: before },
-        after: { status: after.status, driverVerification: after.driver.verification },
+        after: {
+          status: after.status,
+          driverVerification: after.driver.verification,
+          ...(decision.outcome === 'rejected' && { refusalReason: decision.refusalReason }),
+        },
       });
       return after;
     }, { afterCommit: () => this.outbox.kick() });

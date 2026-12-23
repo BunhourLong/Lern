@@ -16,7 +16,21 @@ export type LivenessGesture = z.infer<typeof livenessGestureSchema>;
 export const livenessPromptSchema = z.strictObject({ gesture: livenessGestureSchema, digits: z.string().regex(/^[0-9]{4}$/) });
 export type LivenessPrompt = z.infer<typeof livenessPromptSchema>;
 
+// Why staff refused an attempt: they pick one, and it is all the driver reads of the refusal (driver.schema.ts). There is
+// deliberately no "face does not match": suspected fraud is `other`, so the answer doesn't coach an impostor.
+export const verificationRefusalReasonSchema = z.enum([
+  'national_id_unclear',
+  'driving_licence_unclear',
+  'document_expired',
+  'document_not_accepted',
+  'selfie_unclear',
+  'selfie_prompt_missed',
+  'other',
+]);
+export type VerificationRefusalReason = z.infer<typeof verificationRefusalReasonSchema>;
+
 // The caller's attempt. Never the staff decision details or the scanned licence; times are ISO-8601 UTC in ms.
+// decisionReason is always null (staff notes are private); the key stays for released apps.
 export const driverVerificationAttemptSchema = z.object({
   id: z.uuid(),
   provider: kycProviderSchema,

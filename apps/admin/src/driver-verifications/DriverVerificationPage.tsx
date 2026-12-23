@@ -2,6 +2,7 @@ import {
   adminDriverVerificationItemSchema,
   approveDriverVerificationSchema,
   refuseDriverVerificationSchema,
+  verificationRefusalReasonSchema,
 } from '@lern/contracts';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useRef, useState, type SubmitEvent } from 'react';
@@ -37,7 +38,7 @@ export function DriverVerificationPage() {
 function Verification({ id }: { id: string }) {
   const client = useQueryClient();
   const { data: me } = useSession();
-  const [invalid, setInvalid] = useState<Decision['type'] | null>(null);
+  const [invalid, setInvalid] = useState<Decision['type'] | 'refusalReason' | null>(null);
   const inFlight = useRef(false);
   const heading = useRef<HTMLHeadingElement>(null);
   const queryKey = verificationDetailKey(id);
@@ -83,14 +84,18 @@ function Verification({ id }: { id: string }) {
   function submit(event: SubmitEvent<HTMLFormElement>, type: Decision['type']) {
     event.preventDefault();
     if (inFlight.current || write.isPending) return;
-    const field = event.currentTarget.elements.namedItem('reason') as HTMLTextAreaElement;
+    const { elements } = event.currentTarget;
+    const field = elements.namedItem('reason') as HTMLTextAreaElement;
+    const select = elements.namedItem('refusalReason') as HTMLSelectElement | null; // the refuse form's only
     const parsed = type === 'approve'
       ? approveDriverVerificationSchema.safeParse({ reason: field.value.trim() || undefined })
-      : refuseDriverVerificationSchema.safeParse({ reason: field.value });
+      : refuseDriverVerificationSchema.safeParse({ reason: field.value, refusalReason: select!.value });
     if (!parsed.success) {
       write.reset();
-      setInvalid(type);
-      field.focus();
+      // The select is above the note, so it is reported and focused first
+      const unchosen = parsed.error.issues.some((issue) => issue.path[0] === 'refusalReason');
+      setInvalid(unchosen ? 'refusalReason' : type);
+      (unchosen ? select! : field).focus();
       return;
     }
     if (type === 'approve' && !window.confirm(copy.confirmApprove)) return;
@@ -102,6 +107,25 @@ function Verification({ id }: { id: string }) {
     const errorId = `${type}-error`;
     return (
       <form className="auth-form staff-form" noValidate onSubmit={(event) => submit(event, type)}>
+        {type === 'refuse' && (
+          <>
+            <label>
+              {copy.refusalReason}
+              <select
+                name="refusalReason"
+                defaultValue=""
+                required
+                disabled={write.isPending}
+                aria-invalid={invalid === 'refusalReason'}
+                aria-describedby={invalid === 'refusalReason' ? 'refusalReason-error' : undefined}
+              >
+                <option value="">{copy.chooseRefusalReason}</option>
+                {verificationRefusalReasonSchema.options.map((code) => <option key={code} value={code}>{copy.refusalReasons[code]}</option>)}
+              </select>
+            </label>
+            {invalid === 'refusalReason' && <p id="refusalReason-error" role="alert">{copy.invalidRefusalReason}</p>}
+          </>
+        )}
         <label>
           {label}
           <textarea
@@ -164,6 +188,12 @@ function Verification({ id }: { id: string }) {
                 <dd>{attempt.decidedBy ?? copy.none}</dd>
                 <dt>{copy.decidedAt}</dt>
                 <dd><Timestamp value={attempt.decidedAt} /></dd>
+                {attempt.status === 'rejected' && (
+                  <>
+                    <dt>{copy.refusalReason}</dt>
+                    <dd>{copy.refusalReasons[attempt.refusalReason ?? 'other']}</dd>
+                  </>
+                )}
                 <dt>{copy.reason}</dt>
                 <dd><bdi>{attempt.decisionReason ?? copy.none}</bdi></dd>
               </>

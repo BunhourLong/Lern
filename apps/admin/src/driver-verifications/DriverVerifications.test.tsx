@@ -34,7 +34,7 @@ const attempt: AdminDriverVerificationDetail = {
   driver: { userId: driverId, verification: 'pending' },
 };
 const approved = { ...attempt, status: 'approved', decidedBy: actorId, decidedAt: date, decisionReason: 'Checked' } satisfies AdminDriverVerificationDetail;
-const refused = { ...approved, status: 'rejected', decisionReason: 'Photo is blurred' } satisfies AdminDriverVerificationDetail;
+const refused = { ...approved, status: 'rejected', decisionReason: 'Photo is blurred', refusalReason: 'national_id_unclear' } satisfies AdminDriverVerificationDetail;
 const queuePath = '/driver-verifications';
 const detailPath = `${queuePath}/${attemptId}`;
 const queueApi = '/admin' + queuePath;
@@ -122,6 +122,11 @@ function type(label: string, value: string) {
   const field = main().getByRole('textbox', { name: label });
   fireEvent.change(field, { target: { value } });
   return field;
+}
+
+const reasonSelect = () => main().getByRole<HTMLSelectElement>('combobox', { name: 'Reason shown to the driver' });
+function choose(value: string) {
+  fireEvent.change(reasonSelect(), { target: { value } });
 }
 
 test.each([queuePath, detailPath])('denies %s and hides the link without drivers.verify', (path) => {
@@ -301,7 +306,8 @@ test('without verification.media.view says so, asks for nothing and can still de
 
   await screen.findByText('You do not have permission to view captures.');
   expect(queryButton('Show captures')).toBeNull();
-  type('Reason (the driver will see this)', 'Photo is blurred');
+  choose('national_id_unclear');
+  type('Staff note (staff only)', 'Photo is blurred');
   on(`GET ${detailApi}`, json(refused));
   fireEvent.click(main().getByRole('button', { name: copy.refuse }));
   await screen.findByText(copy.success.refuse);
@@ -434,7 +440,8 @@ test('a refusal needs a reason, then keeps the captures', async () => {
   on(`POST ${detailApi}/refuse`, json(refused));
   renderAt(detailPath);
   await showCaptures();
-  const field = type('Reason (the driver will see this)', '   ');
+  choose('selfie_unclear');
+  const field = type('Staff note (staff only)', '   ');
   const refuse = main().getByRole('button', { name: copy.refuse });
 
   fireEvent.click(refuse);
@@ -446,18 +453,69 @@ test('a refusal needs a reason, then keeps the captures', async () => {
   expect(document.activeElement).toBe(field);
   expect(calls('POST', `${detailApi}/refuse`)).toHaveLength(0);
 
-  type('Reason (the driver will see this)', ' Photo is blurred ');
+  type('Staff note (staff only)', ' Photo is blurred ');
   on(`GET ${detailApi}`, json(refused));
   fireEvent.click(refuse);
 
   await screen.findByText(copy.success.refuse);
   expect(screen.queryByRole('alert')).toBeNull();
-  expect(calls('POST', `${detailApi}/refuse`)[0][1]?.body).toBe('{"reason":"Photo is blurred"}');
+  expect(calls('POST', `${detailApi}/refuse`)[0][1]?.body).toBe('{"reason":"Photo is blurred","refusalReason":"selfie_unclear"}');
   expect(nationalId()).not.toBeNull();
   expect(video()).not.toBeNull();
   expect(queryButton(copy.refuse)).toBeNull();
   expect(document.activeElement).toBe(screen.getByRole('heading', { name: 'Driver application' }));
   expect(views()).toHaveLength(3);
+});
+
+test('a refusal needs the reason the driver will see, picked from the list', async () => {
+  on(`POST ${detailApi}/refuse`, json(refused));
+  renderAt(detailPath);
+  await screen.findByText('Waiting for review');
+  const select = reasonSelect();
+  expect([select.required, select.value]).toEqual([true, '']);
+  expect([...select.options].map((option) => [option.value, option.textContent])).toEqual([
+    ['', 'Choose a reason'],
+    ['national_id_unclear', 'National ID is unclear'],
+    ['driving_licence_unclear', 'Driving licence is unclear'],
+    ['document_expired', 'A document has expired'],
+    ['document_not_accepted', 'A document is not accepted'],
+    ['selfie_unclear', 'Selfie video is unclear'],
+    ['selfie_prompt_missed', 'Selfie video misses the gesture or digits'],
+    ['other', 'Other'],
+  ]);
+  type('Staff note (staff only)', 'Photo is blurred');
+
+  fireEvent.click(main().getByRole('button', { name: copy.refuse }));
+
+  const alert = screen.getByRole('alert');
+  expect(alert.textContent).toBe('Choose the reason the driver will see.');
+  expect(select.getAttribute('aria-invalid')).toBe('true');
+  expect(select.getAttribute('aria-describedby')).toBe(alert.id);
+  expect(document.activeElement).toBe(select);
+  expect(main().getByRole('textbox', { name: 'Staff note (staff only)' }).getAttribute('aria-invalid')).toBe('false');
+  expect(calls('POST', `${detailApi}/refuse`)).toHaveLength(0);
+
+  choose('document_expired');
+  on(`GET ${detailApi}`, json(refused));
+  fireEvent.click(main().getByRole('button', { name: copy.refuse }));
+
+  await screen.findByText(copy.success.refuse);
+  expect(calls('POST', `${detailApi}/refuse`)[0][1]?.body).toBe('{"reason":"Photo is blurred","refusalReason":"document_expired"}');
+});
+
+const fact = (term: string) => main().queryByText(term, { selector: 'dt' })?.nextElementSibling?.textContent;
+
+test.each([
+  ['a refusal', refused, 'National ID is unclear'],
+  ['a refusal from before reasons existed', { ...refused, refusalReason: null }, 'Other'],
+  ['an approval', { ...approved, decisionReason: null }, undefined],
+])("shows the driver's reason and the staff note of %s", async (_, decided, shown) => {
+  on(`GET ${detailApi}`, json(decided));
+  renderAt(detailPath);
+  await screen.findByText(decided.status === 'rejected' ? 'Refused' : 'Approved');
+
+  expect(fact('Reason shown to the driver')).toBe(shown);
+  expect(fact('Staff note')).toBe(decided.decisionReason ?? 'None');
 });
 
 test.each([
@@ -473,7 +531,8 @@ test.each([
   client.setQueryData(verificationQueueKey, { pages: [], pageParams: [] });
   await screen.findByText('Waiting for review');
 
-  type('Reason (the driver will see this)', 'Photo is blurred');
+  choose('national_id_unclear');
+  type('Staff note (staff only)', 'Photo is blurred');
   fireEvent.click(main().getByRole('button', { name: copy.refuse }));
 
   await waitFor(() => expect(calls('GET', detailApi)).toHaveLength(2));
@@ -506,13 +565,13 @@ test('another application starts with its captures hidden and its forms empty', 
   on(`GET ${queueApi}/${otherId}`, json(other));
   const { client, router } = renderAt(detailPath);
   await showCaptures();
-  type('Reason (the driver will see this)', 'Half typed');
+  type('Staff note (staff only)', 'Half typed');
   // Already cached: no loading state in between that would reset the page by itself
   client.setQueryData(verificationDetailKey(otherId), other);
 
   await act(() => router.navigate(`${queuePath}/${otherId}`));
 
-  expect(main().getByRole<HTMLTextAreaElement>('textbox', { name: 'Reason (the driver will see this)' }).value).toBe('');
+  expect(main().getByRole<HTMLTextAreaElement>('textbox', { name: 'Staff note (staff only)' }).value).toBe('');
   expect(queryButton('Show captures')).not.toBeNull();
   expect(screen.getByRole('main').querySelector('img, video')).toBeNull();
   expect(views()).toHaveLength(3);
@@ -609,7 +668,8 @@ test.each(['sign-out', 'staff switch'])('a decision that answers after a %s leav
   on(`POST ${detailApi}/refuse`, () => response.promise);
   const { client } = renderAt(detailPath);
   await screen.findByText('Waiting for review');
-  type('Reason (the driver will see this)', 'Photo is blurred');
+  choose('national_id_unclear');
+  type('Staff note (staff only)', 'Photo is blurred');
   fireEvent.click(main().getByRole('button', { name: copy.refuse }));
   await waitFor(() => expect(calls('POST', `${detailApi}/refuse`)).toHaveLength(1));
   const mutation = client.getMutationCache().getAll()[0];

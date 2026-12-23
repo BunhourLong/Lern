@@ -157,6 +157,7 @@ describe('GET detail', () => {
       licenceQrText: QR,
       expiresAt: expect.any(String) as string,
       decisionReason: null,
+      refusalReason: null,
       decidedBy: null,
       decidedAt: null,
       createdAt: expect.any(String) as string,
@@ -247,7 +248,7 @@ describe('refuse', () => {
     expect(await audit(id)).toEqual([]);
   });
 
-  it('rejects the attempt with a reason the driver sees, keeps the driver pending so they can start again', async () => {
+  it('rejects the attempt with a staff-only note, keeps the driver pending so they can start again', async () => {
     const d = await driver();
     const events = await listen(d);
     const id = await seed(d.id, 'submitted');
@@ -272,13 +273,13 @@ describe('refuse', () => {
         targetId: id,
         reason: 'Licence photo is blurred',
         before: { status: 'submitted', driverVerification: 'pending' },
-        after: { status: 'rejected', driverVerification: 'pending' },
+        after: { status: 'rejected', driverVerification: 'pending', refusalReason: 'other' },
       },
     ]);
     expect((await http().get('/drivers/me/verification').set(d.auth)).body).toMatchObject({
       id,
       status: 'rejected',
-      decisionReason: 'Licence photo is blurred',
+      decisionReason: null,
     });
     const again = await http().post('/drivers/me/verification').set(d.auth).set('Idempotency-Key', randomUUID()).send({});
     expect(again.status).toBe(HttpStatus.CREATED);

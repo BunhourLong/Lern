@@ -81,7 +81,7 @@ export class AdminDriverVerificationsController {
     @Body() body: RefuseDriverVerificationDto,
     @Ip() ip: string,
   ): Promise<AdminDriverVerificationDetail> {
-    return this.verifications.refuse(s.staffUserId, id, body.reason, ip);
+    return this.verifications.refuse(s.staffUserId, id, body, ip);
   }
 
   @Post(':id/media/:slot/view')
