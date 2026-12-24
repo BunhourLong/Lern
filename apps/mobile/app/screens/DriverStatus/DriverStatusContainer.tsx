@@ -95,9 +95,8 @@ export default function DriverStatusContainer({
     reason?: DriverCancelReason;
     error?: StringKey;
   }>();
-  const [dismissedRideIds, setDismissedRideIds] = useState(
-    () => new Set<string>(),
-  );
+  const dismissedIds = useStore(activeRide, state => state.dismissedDriverIds);
+  const dismiss = (id: string) => activeRide.getState().dismissDriverItem(id);
   const [, tickQueue] = useReducer(revision => revision + 1, 0);
   useEffect(() => {
     const unsubscribe = subscribePendingSteps?.(tickQueue);
@@ -123,9 +122,6 @@ export default function DriverStatusContainer({
     id: string;
     reason: 'unavailable' | 'connection' | 'generic';
   }>();
-  const [dismissedOfferIds, setDismissedOfferIds] = useState(
-    () => new Set<string>(),
-  );
   const [, tickOffer] = useReducer(tick => tick + 1, 0);
   const issue =
     offerIssue && offerIssue.id === offer?.id ? offerIssue.reason : undefined;
@@ -133,7 +129,7 @@ export default function DriverStatusContainer({
   if (
     verification === 'verified' &&
     offer &&
-    !dismissedOfferIds.has(offer.id) &&
+    !dismissedIds.has(offer.id) &&
     (!activeDriverRide || driverRide?.id === offer.rideId)
   ) {
     const { id, status } = offer;
@@ -385,7 +381,7 @@ export default function DriverStatusContainer({
     verification !== null &&
     driverRide &&
     currentRideScope &&
-    !dismissedRideIds.has(driverRide.id)
+    !dismissedIds.has(driverRide.id)
   ) {
     const { id, status, fare, vehicleType, pickup, dropoff } = driverRide;
     const summary = { id, fare, vehicleType };
@@ -434,7 +430,7 @@ export default function DriverStatusContainer({
         ...summary,
         variant: 'ended',
         status,
-        onDismiss: () => setDismissedRideIds(ids => new Set(ids).add(id)),
+        onDismiss: () => dismiss(id),
       };
     }
   }
@@ -462,7 +458,7 @@ export default function DriverStatusContainer({
       offer={homeOffer}
       ride={homeRide}
       onOfferAction={respondToOffer}
-      onDismissOffer={id => setDismissedOfferIds(ids => new Set(ids).add(id))}
+      onDismissOffer={dismiss}
     />
   );
 }

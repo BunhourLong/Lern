@@ -1,5 +1,7 @@
 import {
   type ActiveRides,
+  type ActiveRidesQuery,
+  activeRidesQuerySchema,
   type ApplyDriver,
   type CancelReason,
   type DriverVerification,
@@ -37,7 +39,7 @@ import { createLanguageStore } from '../stores/language.store';
 import { createRawEventsStore } from '../stores/raw-events.store';
 import { createSecurityStore } from '../stores/security.store';
 import { createSessionStore } from '../stores/session.store';
-import { keepRide } from '../utils/ordering';
+import { isEndedRide, keepRide } from '../utils/ordering';
 
 export type NotificationTarget =
   | { type: 'offer'; id: string }
@@ -63,6 +65,22 @@ export type CoreDeps = {
 // MMKV (kv) is wiped on uninstall, the iOS Keychain is not: its absence marks a new install.
 const INSTALL_FLAG = 'install';
 const SESSION_CACHE_KEY = 'session-cache.v1';
+// Ids of rides not known to have ended, so a restarted app can still ask how they ended
+const ACTIVE_JOBS_KEY = 'active-jobs.v1';
+
+function readActiveJobs(kv: KeyValueStore, userId?: string): ActiveRidesQuery {
+  try {
+    const stored = JSON.parse(kv.get(ACTIVE_JOBS_KEY) ?? 'null') as {
+      userId?: unknown;
+    } | null;
+    // A bad id would make every read a 400
+    const ids = activeRidesQuerySchema.safeParse(stored);
+    if (userId && stored?.userId === userId && ids.success) return ids.data;
+  } catch {
+    // A corrupt record counts as none
+  }
+  return {};
+}
 
 function readCachedSession(kv: KeyValueStore) {
   try {
@@ -130,6 +148,10 @@ export function createCore({
   let tapVersion = 0;
   // Bumped on sign-out: an answer to a request sent before it must not land in the next user's stores
   let epoch = 0;
+  // Moves when the held ids change or a read lands: a read asked before that is stale
+  let revision = 0;
+  // Until a read lands, an empty side of the store is unknown, not finished
+  let jobsRead = false;
   let pinAttempt = 0;
   const live = () => {
     const started = epoch;
@@ -180,16 +202,25 @@ export function createCore({
     refreshProfile: () => refreshAvailability(),
     now,
   });
+  // A queued step can be answered late: it never replaces a newer ride
+  function applyStep(ride: Ride) {
+    // after a restart the store may still be empty: the remembered ride counts as held
+    const held =
+      activeRide.getState().driver?.id ??
+      readActiveJobs(kv, session.getState().me?.id).driverRideId;
+    if (!held || held === ride.id)
+      activeRide.getState().applyRide(ride, 'driver');
+  }
   const queue = createOfflineQueue({
     store: kv,
     api,
-    onStepDone: ride => activeRide.getState().applyRide(ride, 'driver'),
+    onStepDone: applyStep,
     // A refused step (409) brings the ride as the server has it
     onRejected: (_: QueuedStep, err) => {
       const ride = rideSchema.safeParse(
         (err.body as { ride?: unknown } | null)?.ride,
       );
-      if (ride.success) activeRide.getState().applyRide(ride.data, 'driver');
+      if (ride.success) applyStep(ride.data);
     },
   });
 
@@ -225,6 +256,7 @@ export function createCore({
     if (next.status === 'signed_out') {
       usingCachedSession = false;
       kv.remove(SESSION_CACHE_KEY);
+      kv.remove(ACTIVE_JOBS_KEY);
     }
     if (previous.me && previous.me.id !== next.me?.id) clearTap();
     openPendingTap();
@@ -281,16 +313,62 @@ export function createCore({
     }
   }
 
+  // What the phone still shows, so the read says how each stands now
+  function heldIds(): ActiveRidesQuery {
+    const { rider, driver, offer, dismissedRiderIds, dismissedDriverIds } =
+      activeRide.getState();
+    const stored = readActiveJobs(kv, session.getState().me?.id);
+    return {
+      riderRideId:
+        rider && !dismissedRiderIds.has(rider.id)
+          ? rider.id
+          : stored.riderRideId,
+      driverRideId:
+        driver && !dismissedDriverIds.has(driver.id)
+          ? driver.id
+          : stored.driverRideId,
+      offerId:
+        offer && !dismissedDriverIds.has(offer.id) ? offer.id : undefined,
+    };
+  }
+
+  function rememberJobs() {
+    const userId = session.getState().me?.id;
+    if (!userId) return;
+    const { rider, driver } = activeRide.getState();
+    const stored = jobsRead ? {} : readActiveJobs(kv, userId);
+    const id = (ride: Ride | null, before?: string) => {
+      if (!ride) return before;
+      return isEndedRide(ride.status) ? undefined : ride.id;
+    };
+    const text = JSON.stringify({
+      userId,
+      riderRideId: id(rider, stored.riderRideId),
+      driverRideId: id(driver, stored.driverRideId),
+    });
+    if (text !== kv.get(ACTIVE_JOBS_KEY)) kv.set(ACTIVE_JOBS_KEY, text);
+  }
+
   // After every (re)connect: what was missed is not replayed, so read the snapshot, then send what waited
   async function resync(current = live()): Promise<ActiveRides | undefined> {
     let snapshot: ActiveRides | undefined;
-    try {
-      snapshot = await api.activeRide();
-    } catch {
-      // offline again or signed out; the next connect tries again
+    // Asked again until nothing changed meanwhile: what is applied was asked with exactly the ids held
+    while (!snapshot) {
+      const asked = revision;
+      let answer: ActiveRides;
+      try {
+        answer = await api.activeRide(heldIds());
+      } catch {
+        break; // offline again or signed out; the next connect tries again
+      }
+      if (!current()) return;
+      if (asked !== revision) continue;
+      snapshot = answer;
+      revision++;
+      jobsRead = true;
+      activeRide.getState().applySnapshot(snapshot);
     }
     if (!current()) return;
-    if (snapshot) activeRide.getState().applySnapshot(snapshot);
     await queue.flush();
     return current() ? snapshot : undefined;
   }
@@ -327,6 +405,13 @@ export function createCore({
   }
 
   activeRide.subscribe((next, previous) => {
+    if (
+      next.rider?.id !== previous.rider?.id ||
+      next.driver?.id !== previous.driver?.id ||
+      next.offer?.id !== previous.offer?.id
+    )
+      revision++;
+    rememberJobs();
     if (
       next.offer?.id !== previous.offer?.id ||
       next.offer?.status !== previous.offer?.status ||
@@ -378,7 +463,16 @@ export function createCore({
           push.sync();
         },
         onDisconnect: () => connection.getState().setConnected(false),
-        onRide: ride => activeRide.getState().applyRide(ride),
+        // After a restart only the remembered id can tell that an event is the driver's ride
+        onRide: ride =>
+          activeRide
+            .getState()
+            .applyRide(
+              ride,
+              ride.id === readActiveJobs(kv, user.id).driverRideId
+                ? 'driver'
+                : undefined,
+            ),
         onOffer: offer => activeRide.getState().applyOffer(offer),
         onPosition: position => activeRide.getState().applyPosition(position),
         onConnectivity: c => activeRide.getState().applyConnectivity(c),
