@@ -6,22 +6,24 @@ import {
   type AdminDriverDetail,
 } from '@lern/contracts';
 import { useIsMutating, useMutation, useQueryClient } from '@tanstack/react-query';
-import { useId, useLayoutEffect, useRef, useState, type MouseEvent, type ReactNode, type RefObject, type SubmitEvent } from 'react';
+import { useId, useRef, useState, type MouseEvent, type SubmitEvent } from 'react';
 import { meKey } from '../auth/api';
 import { hasPermission, useSession } from '../auth/session';
 import { strings } from '../strings/strings';
 import {
+  accountKey,
   actionError,
   actOnDriver,
   currentRide,
-  driverKey,
   statusOf,
   unknownOutcome,
-  useDriverPages,
+  useAccountPages,
+  type Area,
   type DriverAction,
 } from './api';
+import { Step } from './Step';
 
-const copy = strings.drivers.actions;
+const copy = strings.accountActions;
 const actions: DriverAction[] = ['suspend', 'unsuspend', 'ban', 'forceLogout'];
 const schemas = {
   suspend: adminDriverNoteSchema,
@@ -32,8 +34,14 @@ const schemas = {
 
 type Send = { action: DriverAction; body: { reason?: string }; key: string };
 
-export function DriverActions({ driver, stale, reading }: { driver: AdminDriverDetail; stale: boolean; reading: boolean }) {
-  const { userId, verification, availability } = driver;
+// Without `driver` only force logout exists and rides are never read
+export function AccountActions({ area, userId, driver, stale, reading }: {
+  area: Area;
+  userId: string;
+  driver?: AdminDriverDetail;
+  stale: boolean;
+  reading: boolean;
+}) {
   const client = useQueryClient();
   const { data: me } = useSession();
   const [step, setStep] = useState<{ action: DriverAction; id: number } | null>(null);
@@ -46,22 +54,22 @@ export function DriverActions({ driver, stale, reading }: { driver: AdminDriverD
   const heading = useRef<HTMLHeadingElement>(null);
   const titleId = useId();
   const errorId = useId();
-  const queryKey = driverKey(userId, 'detail');
+  const queryKey = accountKey(area, userId, 'detail');
 
   const permissions = me?.staff.permissions;
-  const canRides = hasPermission(permissions, 'rides.view');
-  const rides = useDriverPages(userId, 'rides', adminDriverRidesPageSchema, canRides && step !== null);
+  const canRides = driver !== undefined && hasPermission(permissions, 'rides.view');
+  const rides = useAccountPages(area, userId, 'rides', adminDriverRidesPageSchema, canRides && step !== null);
   const checking = reading || (canRides && rides.fetchStatus !== 'idle');
 
   const allowed: Record<DriverAction, boolean> = {
-    suspend: hasPermission(permissions, 'drivers.suspend') && verification === 'verified',
-    unsuspend: hasPermission(permissions, 'drivers.unsuspend') && verification === 'suspended',
-    ban: hasPermission(permissions, 'drivers.ban') && verification !== 'banned',
+    suspend: hasPermission(permissions, 'drivers.suspend') && driver?.verification === 'verified',
+    unsuspend: hasPermission(permissions, 'drivers.unsuspend') && driver?.verification === 'suspended',
+    ban: hasPermission(permissions, 'drivers.ban') && driver !== undefined && driver.verification !== 'banned',
     forceLogout: hasPermission(permissions, 'users.force_logout'),
   };
 
   // Asked of the cache, not this component: a write outlives leaving the page and coming back
-  const mutationKey = ['driver-write', userId];
+  const mutationKey = ['account-write', userId];
   const writing = useIsMutating({ mutationKey }) > 0;
   const write = useMutation({
     mutationKey,
@@ -77,7 +85,7 @@ export function DriverActions({ driver, stale, reading }: { driver: AdminDriverD
           client.setQueryData<AdminDriverDetail>(queryKey, (cached) => cached && { ...cached, ...state });
         }
         await Promise.all([
-          client.invalidateQueries({ queryKey: ['drivers', userId] }),
+          client.invalidateQueries({ queryKey: [area, userId] }),
           statusOf(error) === 403 && client.invalidateQueries({ queryKey: meKey }),
         ]);
         if (error) {
@@ -108,7 +116,7 @@ export function DriverActions({ driver, stale, reading }: { driver: AdminDriverD
     setMessage({});
     setStep({ action, id: (step?.id ?? 0) + 1 });
     void client.invalidateQueries({ queryKey });
-    if (canRides) void client.invalidateQueries({ queryKey: driverKey(userId, 'rides') });
+    if (canRides) void client.invalidateQueries({ queryKey: accountKey(area, userId, 'rides') });
   }
 
   function cancel() {
@@ -138,8 +146,9 @@ export function DriverActions({ driver, stale, reading }: { driver: AdminDriverD
 
   function consequence(action: DriverAction) {
     if (action === 'unsuspend') return copy.restored;
-    if (action === 'forceLogout') return copy.signedOut;
-    if (availability !== 'on_trip') return copy[availability];
+    // The other moves are offered only with a driver
+    if (action === 'forceLogout' || !driver) return copy.signedOut;
+    if (driver.availability !== 'on_trip') return copy[driver.availability];
     const pages = canRides && !rides.isError ? rides.data?.pages : undefined;
     const ride = pages && currentRide(pages[pages.length - 1], pages.flatMap((page) => page.items));
     if (ride?.status === 'in_progress') return copy.rideInProgress;
@@ -192,25 +201,5 @@ export function DriverActions({ driver, stale, reading }: { driver: AdminDriverD
         </Step>
       )}
     </section>
-  );
-}
-
-// Takes focus when it opens, and hands it to `fallback` if it goes while holding it
-function Step({ title, fallback, children }: { title: string; fallback: RefObject<HTMLElement | null>; children: ReactNode }) {
-  const root = useRef<HTMLDivElement>(null);
-  const heading = useRef<HTMLHeadingElement>(null);
-  useLayoutEffect(() => {
-    const node = root.current!;
-    const back = fallback.current;
-    heading.current!.focus();
-    return () => {
-      if (node.contains(document.activeElement)) back?.focus();
-    };
-  }, [fallback]);
-  return (
-    <div ref={root}>
-      <h3 ref={heading} tabIndex={-1}>{title}</h3>
-      {children}
-    </div>
   );
 }

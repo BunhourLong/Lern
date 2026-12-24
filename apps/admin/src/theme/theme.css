@@ -291,6 +291,10 @@ a {
   overflow-wrap: anywhere;
 }
 
+.note-body {
+  white-space: pre-wrap;
+}
+
 .staff-table table,
 .audit-table table {
   width: 100%;

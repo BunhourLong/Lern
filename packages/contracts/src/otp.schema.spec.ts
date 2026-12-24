@@ -1,5 +1,4 @@
-import { phoneSchema } from '@lern/contracts';
-import { normalizePhone } from './normalize-phone';
+import { normalizePhone, phoneSchema } from './otp.schema';
 
 test.each([
   ['012 345 678', '+85512345678'],

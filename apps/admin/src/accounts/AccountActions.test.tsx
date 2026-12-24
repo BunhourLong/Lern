@@ -32,7 +32,7 @@ type Action = keyof typeof posts;
 
 const actionPermissions: AdminPermission[] = ['drivers.suspend', 'drivers.unsuspend', 'drivers.ban', 'users.force_logout'];
 const all: AdminPermission[] = ['drivers.view', 'rides.view', ...actionPermissions];
-const copy = strings.drivers.actions;
+const copy = strings.accountActions;
 
 type Reply = () => Response | Promise<Response>;
 const replies = new Map<string, Reply[]>();
@@ -83,10 +83,10 @@ const me = (permissions: AdminPermission[]) => ({
   csrfToken: 'staff-csrf-token',
 });
 
-function renderPage(permissions: AdminPermission[] = all) {
+function renderPage(permissions: AdminPermission[] = all, at = `/drivers/${driverId}`) {
   const client = new QueryClient();
   client.setQueryData(meKey, me(permissions));
-  const router = createMemoryRouter(routes, { initialEntries: [`/drivers/${driverId}`] });
+  const router = createMemoryRouter(routes, { initialEntries: [at] });
   render(
     <StrictMode>
       <QueryClientProvider client={client}>
@@ -761,4 +761,69 @@ test.each([
 
   expect(error).toBeInstanceOf(ApiError);
   expect(error).toMatchObject({ status: 409, code });
+});
+
+// The user page: the same person, force logout only
+const userPath = `/users/${driverId}`;
+const userApi = `/admin${userPath}`;
+const userAll: AdminPermission[] = [...all, 'users.view'];
+const user = { userId: driverId, maskedPhone: '+855•••••432', roles: ['rider', 'driver'], createdAt: date, devices: [] };
+
+function onUser() {
+  on(`GET ${userApi}`, json(user));
+  on(`GET ${userApi}/rides`, json(noRides));
+  on(`GET ${userApi}/ratings`, json({ count: 0, average: null, items: [], nextCursor: null }));
+}
+
+async function userLoaded() {
+  await screen.findByText(user.maskedPhone);
+  await waitFor(() => expect(screen.getByRole('main').textContent).not.toContain('Loading'));
+}
+
+test('the user page offers force logout only, and the step reads no rides', async () => {
+  onUser();
+  on(`POST ${posts.forceLogout}`, done.forceLogout);
+  renderPage(userAll, userPath);
+  await userLoaded();
+  expect(shownActions()).toEqual(['forceLogout']);
+
+  await openStep('forceLogout');
+  expect(statusLines()).toContain(copy.signedOut);
+  expect(panel().getByRole('heading', { level: 3, name: copy.question.forceLogout })).toBeDefined();
+  expect([reads(userApi), reads(`${userApi}/rides`)]).toEqual([2, 1]);
+  confirm('forceLogout', '  Lost phone  ');
+
+  await waitFor(() => expect(statusLines()).toContain(copy.done.forceLogout));
+  expect(sent()).toEqual([{ url: posts.forceLogout, body: { reason: 'Lost phone' }, key: expect.any(String) as unknown, csrf: 'staff-csrf-token' }]);
+  expect(reads(userApi)).toBe(3);
+});
+
+test('the user page has no account actions without users.force_logout, and reads no rides without rides.view', async () => {
+  onUser();
+  renderPage(['users.view', 'drivers.suspend', 'drivers.unsuspend', 'drivers.ban'], userPath);
+  await userLoaded();
+
+  expect(main().queryByRole('region', { name: copy.title })).toBeNull();
+  expect(reads(`${userApi}/rides`)).toBe(0);
+});
+
+test.each([
+  ['driver', 'user', `/drivers/${driverId}`, userPath],
+  ['user', 'driver', userPath, `/drivers/${driverId}`],
+])('a sign-out sent from the %s page blocks the %s page too', async (_from, _to, from, to) => {
+  onUser();
+  const write = held();
+  on(`POST ${posts.forceLogout}`, write.reply);
+  const { router } = renderPage(userAll, from);
+  await openStep('forceLogout');
+  confirm('forceLogout');
+  await waitFor(() => expect(sent()).toHaveLength(1));
+
+  await act(() => router.navigate(to));
+
+  await waitFor(() => expect(statusLines()).toContain(copy.working));
+  expect(button(copy.open.forceLogout).disabled).toBe(true);
+  await write.resolve(done.forceLogout);
+  await waitFor(() => expect(button(copy.open.forceLogout).disabled).toBe(false));
+  expect(sent()).toHaveLength(1);
 });

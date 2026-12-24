@@ -17,6 +17,8 @@ import { RoleDetailPage } from './roles/RoleDetailPage';
 import { RolesListPage } from './roles/RolesListPage';
 import { StaffDetailPage } from './staff/StaffDetailPage';
 import { StaffListPage } from './staff/StaffListPage';
+import { UserPage } from './users/UserPage';
+import { UsersPage } from './users/UsersPage';
 
 export const routes: RouteObject[] = [
   { path: '/login', element: <LoginPage /> },
@@ -62,6 +64,13 @@ export const routes: RouteObject[] = [
           children: [
             { path: '/drivers', element: <DriversPage /> },
             { path: '/drivers/:userId', element: <DriverPage /> },
+          ],
+        },
+        {
+          element: <RequirePermission permission="users.view" />,
+          children: [
+            { path: '/users', element: <UsersPage /> },
+            { path: '/users/:userId', element: <UserPage /> },
           ],
         },
         { path: '*', element: <NotFoundPage /> },
