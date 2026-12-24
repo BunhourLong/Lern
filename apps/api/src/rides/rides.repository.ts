@@ -1,6 +1,8 @@
 import {
   type AdminDriverRatingsPage,
   type AdminRideDetail,
+  type AdminRideDispute,
+  type AdminRideDisputeListQuery,
   type AdminRideFlag,
   type AdminRideFlagListQuery,
   type CancelReason,
@@ -94,8 +96,17 @@ const iso = (col: string, fraction = 'MS') => `to_char(${col} AT TIME ZONE 'UTC'
 const FLAG = `f.id::text AS id, f.ride_id AS "rideId", r.status AS "rideStatus", f.reason, ${iso('f.created_at')} AS "createdAt",
   ${iso('f.resolved_at')} AS "resolvedAt", s.display_name AS "resolvedByName", f.resolution_reason AS "resolutionReason"`;
 const FLAG_FROM = `FROM ride_flags f JOIN rides r ON r.id = f.ride_id LEFT JOIN staff_users s ON s.id = f.resolved_by`;
-const FLAG_STATUS = { open: 'AND f.resolved_at IS NULL', resolved: 'AND f.resolved_at IS NOT NULL' } as const;
+// Flags and disputes alike; neither rides nor staff_users has a resolved_at
+const RESOLUTION_STATUS = { open: 'AND resolved_at IS NULL', resolved: 'AND resolved_at IS NOT NULL' } as const;
 export type StaffFlagRow = AdminRideFlag & { cursorAt: string };
+
+// A dispute as staff read it (d = ride_disputes, o and s = who opened and who resolved it)
+const DISPUTE = `d.id, d.ride_id AS "rideId", r.status AS "rideStatus", d.description, o.display_name AS "openedByName",
+  ${iso('d.created_at')} AS "createdAt", ${iso('d.resolved_at')} AS "resolvedAt", s.display_name AS "resolvedByName",
+  d.resolution_reason AS "resolutionReason"`;
+const DISPUTE_FROM = `FROM ride_disputes d JOIN rides r ON r.id = d.ride_id
+  LEFT JOIN staff_users o ON o.id = d.opened_by LEFT JOIN staff_users s ON s.id = d.resolved_by`;
+export type StaffDisputeRow = AdminRideDispute & { cursorAt: string };
 
 @Injectable()
 export class RidesRepository {
@@ -258,7 +269,7 @@ export class RidesRepository {
   ): Promise<StaffFlagRow[]> {
     return this.db.query<StaffFlagRow[]>(
       `SELECT ${FLAG}, ${iso('f.created_at', 'US')} AS "cursorAt" ${FLAG_FROM}
-       WHERE ($1::uuid IS NULL OR f.ride_id = $1) AND ${STAFF_SCOPE} ${status ? FLAG_STATUS[status] : ''}
+       WHERE ($1::uuid IS NULL OR f.ride_id = $1) AND ${STAFF_SCOPE} ${status ? RESOLUTION_STATUS[status] : ''}
          AND ($4::timestamptz IS NULL OR (f.created_at, f.id) < ($4::timestamptz, $5::bigint))
        ORDER BY f.created_at DESC, f.id DESC
        LIMIT $6`,
@@ -271,20 +282,66 @@ export class RidesRepository {
     return row;
   }
 
-  // Guarded: only an open flag of a ride the caller may open. The ride itself is not touched.
-  async resolveStaffFlag(
+  // Disputes of rides the caller may open, newest first
+  staffDisputes(
+    { rideId, status }: Pick<AdminRideDisputeListQuery, 'rideId' | 'status'>,
+    ownUserId: string | null,
+    maxAgeDays: number | null,
+    after: { at: string; id: string } | null,
+    limit: number,
+  ): Promise<StaffDisputeRow[]> {
+    return this.db.query<StaffDisputeRow[]>(
+      `SELECT ${DISPUTE}, ${iso('d.created_at', 'US')} AS "cursorAt" ${DISPUTE_FROM}
+       WHERE ($1::uuid IS NULL OR d.ride_id = $1) AND ${STAFF_SCOPE} ${status ? RESOLUTION_STATUS[status] : ''}
+         AND ($4::timestamptz IS NULL OR (d.created_at, d.id) < ($4::timestamptz, $5::uuid))
+       ORDER BY d.created_at DESC, d.id DESC
+       LIMIT $6`,
+      [rideId ?? null, ownUserId, maxAgeDays, after?.at ?? null, after?.id ?? null, limit],
+    );
+  }
+
+  async staffDispute(disputeId: string, ownUserId: string | null, maxAgeDays: number | null, m = this.db.manager): Promise<AdminRideDispute | undefined> {
+    const [row] = await m.query<AdminRideDispute[]>(`SELECT ${DISPUTE} ${DISPUTE_FROM} WHERE d.id = $1 AND ${STAFF_SCOPE}`, [
+      disputeId,
+      ownUserId,
+      maxAgeDays,
+    ]);
+    return row;
+  }
+
+  // Guarded: inserts nothing for a ride the caller may not open. The new dispute's id, else undefined.
+  async openStaffDispute(
     m: EntityManager,
-    flagId: string,
+    rideId: string,
+    staffId: string,
+    description: string,
+    ownUserId: string | null,
+    maxAgeDays: number | null,
+  ): Promise<string | undefined> {
+    const [row] = await m.query<{ id: string }[]>(
+      `INSERT INTO ride_disputes (ride_id, opened_by, description)
+       SELECT r.id, $4::uuid, $5 FROM rides r WHERE ${STAFF_RIDE}
+       RETURNING id`,
+      [rideId, ownUserId, maxAgeDays, staffId, description],
+    );
+    return row?.id;
+  }
+
+  // Guarded: only an open flag or dispute of a ride the caller may open. The ride itself is not touched.
+  async resolveStaffRecord(
+    m: EntityManager,
+    table: 'ride_flags' | 'ride_disputes',
+    id: string,
     staffId: string,
     reason: string,
     ownUserId: string | null,
     maxAgeDays: number | null,
   ): Promise<boolean> {
     const [, count] = await m.query<[unknown[], number]>(
-      `UPDATE ride_flags f SET resolved_at = now(), resolved_by = $4, resolution_reason = $5
+      `UPDATE ${table} t SET resolved_at = now(), resolved_by = $4, resolution_reason = $5
        FROM rides r
-       WHERE f.id = $1 AND f.resolved_at IS NULL AND r.id = f.ride_id AND ${STAFF_SCOPE}`,
-      [flagId, ownUserId, maxAgeDays, staffId, reason],
+       WHERE t.id = $1 AND t.resolved_at IS NULL AND r.id = t.ride_id AND ${STAFF_SCOPE}`,
+      [id, ownUserId, maxAgeDays, staffId, reason],
     );
     return count === 1;
   }

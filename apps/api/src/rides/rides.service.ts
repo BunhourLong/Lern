@@ -4,6 +4,9 @@ import {
   type AdminDriverRidesPage,
   type AdminDriverVerificationListQuery,
   type AdminRideDetail,
+  type AdminRideDispute,
+  type AdminRideDisputeListQuery,
+  type AdminRideDisputesPage,
   type AdminRideFlag,
   type AdminRideFlagListQuery,
   type AdminRideFlagsPage,
@@ -273,7 +276,48 @@ export class RidesService {
     ownUserId: string | null,
     maxAgeDays: number | null,
   ): Promise<boolean> {
-    return this.rides.resolveStaffFlag(tx, flagId, staffId, reason, ownUserId, maxAgeDays);
+    return this.rides.resolveStaffRecord(tx, 'ride_flags', flagId, staffId, reason, ownUserId, maxAgeDays);
+  }
+
+  // Disputes as staff may read them; the same rule again
+  async staffDisputes(query: AdminRideDisputeListQuery, ownUserId: string | null, maxAgeDays: number | null): Promise<AdminRideDisputesPage> {
+    const after = query.cursor === undefined ? null : decodeKeysetCursor(query.cursor, uuidCursorIdSchema);
+    const rows = await this.rides.staffDisputes(query, ownUserId, maxAgeDays, after, query.limit + 1);
+    const items = rows.slice(0, query.limit);
+    const last = items.at(-1);
+    // cursorAt isn't in the item schema: the serializer strips it
+    return { items, nextCursor: rows.length > query.limit && last ? encodeKeysetCursor({ at: last.cursorAt, id: last.id }) : null };
+  }
+
+  async staffDispute(disputeId: string, ownUserId: string | null, maxAgeDays: number | null, tx?: EntityManager): Promise<AdminRideDispute> {
+    const dispute = await this.rides.staffDispute(disputeId, ownUserId, maxAgeDays, tx);
+    if (!dispute) throw new NotFoundException('Dispute not found');
+    return dispute;
+  }
+
+  async openStaffDispute(
+    tx: EntityManager,
+    rideId: string,
+    staffId: string,
+    description: string,
+    ownUserId: string | null,
+    maxAgeDays: number | null,
+  ): Promise<string> {
+    const id = await this.rides.openStaffDispute(tx, rideId, staffId, description, ownUserId, maxAgeDays);
+    if (!id) throw new NotFoundException('Ride not found');
+    return id;
+  }
+
+  // False: as for resolveStaffFlag; staffDispute says which
+  resolveStaffDispute(
+    tx: EntityManager,
+    disputeId: string,
+    staffId: string,
+    reason: string,
+    ownUserId: string | null,
+    maxAgeDays: number | null,
+  ): Promise<boolean> {
+    return this.rides.resolveStaffRecord(tx, 'ride_disputes', disputeId, staffId, reason, ownUserId, maxAgeDays);
   }
 
   async get(userId: string, rideId: string): Promise<Ride> {

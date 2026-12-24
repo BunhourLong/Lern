@@ -38,6 +38,7 @@ import { MediaPurgeReasons1797246000000 } from './migrations/1797246000000-media
 import { VerificationRefusalReason1797332400000 } from './migrations/1797332400000-verification-refusal-reason';
 import { CreateUserNotes1797418800000 } from './migrations/1797418800000-create-user-notes';
 import { RideFlagResolutions1797505200000 } from './migrations/1797505200000-ride-flag-resolutions';
+import { CreateRideDisputes1797591600000 } from './migrations/1797591600000-create-ride-disputes';
 
 // Migrations are listed, not globbed, so the same list works from ts (tests) and dist (CLI)
 export const migrations = [
@@ -80,6 +81,7 @@ export const migrations = [
   VerificationRefusalReason1797332400000,
   CreateUserNotes1797418800000,
   RideFlagResolutions1797505200000,
+  CreateRideDisputes1797591600000,
 ];
 
 export function dataSourceOptions(url: string): DataSourceOptions {

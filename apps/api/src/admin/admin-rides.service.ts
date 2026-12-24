@@ -1,6 +1,17 @@
-import type { AdminRideDetail, AdminRideFlag, AdminRideFlagListQuery, AdminRideFlagsPage, AdminRideTripPoints } from '@lern/contracts';
+import type {
+  AdminPermission,
+  AdminRideDetail,
+  AdminRideDispute,
+  AdminRideDisputeListQuery,
+  AdminRideDisputesPage,
+  AdminRideFlag,
+  AdminRideFlagListQuery,
+  AdminRideFlagsPage,
+  AdminRideTripPoints,
+  OpenRideDispute,
+} from '@lern/contracts';
 import { ConflictException, ForbiddenException, HttpStatus, Injectable, UnauthorizedException } from '@nestjs/common';
-import { DataSource } from 'typeorm';
+import { DataSource, type EntityManager } from 'typeorm';
 import { LocationService } from '../location/location.service';
 import { RidesService } from '../rides/rides.service';
 import { runIdempotentTx } from '../shared/idempotency/idempotency.interceptor';
@@ -59,13 +70,7 @@ export class AdminRidesService {
     // Before the key: a replay skips the transaction, and the caller may no longer see this ride
     await this.flag(actor, flagId);
     return runIdempotentTx(this.db, async (tx) => {
-      const roleIds = await this.roles.lockActor(tx, actor.staffUserId);
-      if (!roleIds) throw new UnauthorizedException();
-      await this.roles.lock(tx, roleIds, 'SHARE');
-      // The live actor decides, permissions, window and linked account: any may have changed while the request waited
-      const live = await this.roles.loadActor(tx, actor.staffUserId);
-      if (!live?.permissions.includes(permission)) throw new ForbiddenException();
-      const window = this.window(live); // 403 without rides.view
+      const { live, window } = await this.lockedActor(tx, actor.staffUserId, permission);
       const resolved = await this.rides.resolveStaffFlag(tx, flagId, live.staffUserId, reason, live.linkedUserId, window);
       // Read after the write: a flag the caller can't see is a 404 before it can be a 409
       const flag = await this.rides.staffFlag(flagId, live.linkedUserId, window, tx);
@@ -78,6 +83,62 @@ export class AdminRidesService {
       });
       return flag;
     });
+  }
+
+  disputes(actor: StaffActor, query: AdminRideDisputeListQuery): Promise<AdminRideDisputesPage> {
+    return this.rides.staffDisputes(query, actor.linkedUserId, this.window(actor));
+  }
+
+  dispute(actor: StaffActor, disputeId: string): Promise<AdminRideDispute> {
+    return this.rides.staffDispute(disputeId, actor.linkedUserId, this.window(actor));
+  }
+
+  // Lock order: idempotency key, staff account, roles, ride (the new row's foreign key)
+  async openDispute(actor: StaffActor, { rideId, description }: OpenRideDispute, ip: string): Promise<AdminRideDispute> {
+    // Before the key, as in resolveFlag
+    await this.detail(actor, rideId);
+    return runIdempotentTx(this.db, async (tx) => {
+      const { live, window } = await this.lockedActor(tx, actor.staffUserId, 'disputes.view', 'disputes.resolve');
+      const disputeId = await this.rides.openStaffDispute(tx, rideId, live.staffUserId, description, live.linkedUserId, window);
+      const dispute = await this.rides.staffDispute(disputeId, live.linkedUserId, window, tx);
+      // Never the description: audit.view alone, without the window or own-ride rule, must not read it
+      await this.audit.append(tx, {
+        staffUserId: live.staffUserId, action: 'ride.dispute_open', permission: 'disputes.resolve', targetType: 'ride', targetId: dispute.rideId, ip,
+        after: { disputeId },
+      });
+      return dispute;
+    });
+  }
+
+  // Lock order: idempotency key, staff account, roles, dispute
+  async resolveDispute(actor: StaffActor, disputeId: string, reason: string, ip: string): Promise<AdminRideDispute> {
+    // Before the key, as in resolveFlag
+    await this.dispute(actor, disputeId);
+    return runIdempotentTx(this.db, async (tx) => {
+      const { live, window } = await this.lockedActor(tx, actor.staffUserId, 'disputes.view', 'disputes.resolve');
+      const resolved = await this.rides.resolveStaffDispute(tx, disputeId, live.staffUserId, reason, live.linkedUserId, window);
+      // Read after the write: 404 before 409, as in resolveFlag
+      const dispute = await this.rides.staffDispute(disputeId, live.linkedUserId, window, tx);
+      if (!resolved) {
+        throw new ConflictException({ statusCode: HttpStatus.CONFLICT, code: 'DISPUTE_ALREADY_RESOLVED', message: 'Dispute already resolved' });
+      }
+      await this.audit.append(tx, {
+        staffUserId: live.staffUserId, action: 'ride.dispute_resolve', permission: 'disputes.resolve', targetType: 'ride', targetId: dispute.rideId, reason, ip,
+        after: { disputeId: dispute.id },
+      });
+      return dispute;
+    });
+  }
+
+  // Inside a staff write. The live actor decides, permissions, window and linked account: any may have changed while the
+  // request waited
+  private async lockedActor(tx: EntityManager, staffUserId: string, ...permissions: AdminPermission[]) {
+    const roleIds = await this.roles.lockActor(tx, staffUserId);
+    if (!roleIds) throw new UnauthorizedException();
+    await this.roles.lock(tx, roleIds, 'SHARE');
+    const live = await this.roles.loadActor(tx, staffUserId);
+    if (!live || !permissions.every((p) => live.permissions.includes(p))) throw new ForbiddenException();
+    return { live, window: this.window(live) }; // 403 without rides.view
   }
 
   private window(actor: StaffActor): number | null {
