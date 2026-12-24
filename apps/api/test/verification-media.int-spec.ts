@@ -11,6 +11,7 @@ import type { App } from 'supertest/types';
 import { DataSource } from 'typeorm';
 import { VerificationMediaService } from '../src/drivers/verification-media.service';
 import { VerificationMediaStore } from '../src/drivers/verification-media.store';
+import { OutboxRepository } from '../src/outbox/outbox.repository';
 import { type Actor, bootApp, signIn } from './support/actors';
 import { lockTable } from './support/gate';
 import { isolatedDatabase } from './support/isolated-database';
@@ -193,12 +194,15 @@ describe('PUT /drivers/me/verification/:id/media/:slot', () => {
     const d = await driver();
     const attempt = await open(d);
     const real = db().transaction.bind(db()) as (...args: unknown[]) => Promise<unknown>;
+    // The outbox's 1 s poll opens a transaction too, and would take the one-shot spy below
+    const poll = jest.spyOn(app.get(OutboxRepository), 'claim').mockResolvedValue(0);
     const lost = jest.spyOn(db(), 'transaction').mockImplementationOnce(async (...args: unknown[]) => {
       await real(...args);
       throw new Error('connection lost after COMMIT');
     });
     const res = await upload(d, attempt, 'national_id', jpeg(), 'image/jpeg');
     lost.mockRestore();
+    poll.mockRestore();
 
     expect(res.status).toBe(HttpStatus.INTERNAL_SERVER_ERROR);
     const rows = await media(attempt);
