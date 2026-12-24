@@ -650,7 +650,9 @@ test('sign-out during a write leaves no driver data in the cache', async () => {
   await screen.findByRole('heading', { name: 'Sign in' });
   await write.resolve(done.suspend);
 
-  expect(client.getQueryCache().findAll({ queryKey: ['drivers'] })).toEqual([]);
+  // The page may render once more before it unmounts, which leaves an empty query behind
+  const left = client.getQueryCache().findAll({ queryKey: ['drivers'] }).filter(({ state }) => state.data !== undefined);
+  expect(left).toEqual([]);
 });
 
 test('a write answered after a staff switch leaves the new session alone', async () => {
