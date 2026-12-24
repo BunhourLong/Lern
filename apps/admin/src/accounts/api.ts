@@ -3,7 +3,7 @@ import { useInfiniteQuery, useQueryClient, type QueryClient } from '@tanstack/re
 import { ApiError, json, noContent, request } from '../auth/api';
 import { strings } from '../strings/strings';
 
-export type Area = 'drivers' | 'users' | 'rides' | 'ride-flags';
+export type Area = 'drivers' | 'users' | 'rides' | 'ride-flags' | 'ride-disputes';
 export type AccountSection = 'verifications' | 'rides' | 'ratings' | 'balance' | 'notes';
 export const accountKey = (area: Area, userId: string, part: 'detail' | AccountSection) => [area, userId, part] as const;
 

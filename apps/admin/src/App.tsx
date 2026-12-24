@@ -12,7 +12,9 @@ import { AcceptInvitePage } from './invites/AcceptInvitePage';
 import { InvitesPage } from './invites/InvitesPage';
 import { AppLayout } from './layout/AppLayout';
 import { NotFoundPage } from './layout/NotFoundPage';
-import { flagPermissions } from './ride-flags/api';
+import { casePermissions } from './ride-cases/api';
+import { RideDisputePage } from './ride-disputes/RideDisputePage';
+import { RideDisputesPage } from './ride-disputes/RideDisputesPage';
 import { RideFlagPage } from './ride-flags/RideFlagPage';
 import { RideFlagsPage } from './ride-flags/RideFlagsPage';
 import { RidePage } from './rides/RidePage';
@@ -86,10 +88,17 @@ export const routes: RouteObject[] = [
           ],
         },
         {
-          element: <RequirePermission permission={flagPermissions} />,
+          element: <RequirePermission permission={casePermissions['ride-flags']} />,
           children: [
             { path: '/ride-flags', element: <RideFlagsPage /> },
             { path: '/ride-flags/:flagId', element: <RideFlagPage /> },
+          ],
+        },
+        {
+          element: <RequirePermission permission={casePermissions['ride-disputes']} />,
+          children: [
+            { path: '/ride-disputes', element: <RideDisputesPage /> },
+            { path: '/ride-disputes/:disputeId', element: <RideDisputePage /> },
           ],
         },
         { path: '*', element: <NotFoundPage /> },

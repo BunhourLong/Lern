@@ -1,18 +1,28 @@
-import { resolveRideFlagSchema, type AdminRideFlag } from '@lern/contracts';
+import { resolveRideDisputeSchema, resolveRideFlagSchema } from '@lern/contracts';
 import { useIsMutating, useMutation, useQueryClient } from '@tanstack/react-query';
 import { useId, useRef, useState, type SubmitEvent } from 'react';
 import { statusOf } from '../accounts/api';
 import { Step } from '../accounts/Step';
 import { Timestamp } from '../accounts/sections';
 import { meKey } from '../auth/api';
+import { hasPermission, useSession } from '../auth/session';
 import { strings } from '../strings/strings';
-import { flagDetailKey, resolveError, resolveFlag, unclearOutcome } from './api';
+import { caseDetailKey, resolveCase, resolveError, resolvePermission, unclearOutcome, type CaseArea, type RideCase } from './api';
 
-const copy = strings['ride-flags'].resolution;
-const shared = strings.accountActions;
+const shared = strings['ride-flags'].resolution;
+const actions = strings.accountActions;
 
-export function Resolution({ flag, stale }: { flag: AdminRideFlag; stale: boolean }) {
+export function Resolution<T extends RideCase>({ area, record, stale, schema }: {
+  area: CaseArea;
+  record: T;
+  stale: boolean;
+  schema: { parse(value: unknown): T };
+}) {
   const client = useQueryClient();
+  const { data: me } = useSession();
+  const canResolve = hasPermission(me?.staff.permissions, resolvePermission[area]);
+  const copy = strings[area].resolution;
+  const reasonSchema = area === 'ride-flags' ? resolveRideFlagSchema : resolveRideDisputeSchema;
   const [open, setOpen] = useState(false);
   const [reason, setReason] = useState('');
   const [invalid, setInvalid] = useState(false);
@@ -24,14 +34,14 @@ export function Resolution({ flag, stale }: { flag: AdminRideFlag; stale: boolea
   const field = useRef<HTMLTextAreaElement>(null);
   const titleId = useId();
   const errorId = useId();
-  const queryKey = flagDetailKey(flag.id);
-  const mutationKey = ['ride-flag-resolve', flag.id];
+  const queryKey = caseDetailKey(area, record.id);
+  const mutationKey = [`${area}-resolve`, record.id];
   const sending = useIsMutating({ mutationKey }) > 0;
-  const resolved = flag.resolvedAt !== null;
+  const resolved = record.resolvedAt !== null;
 
   const write = useMutation({
     mutationKey,
-    mutationFn: ({ reason: value, key }: { reason: string; key: string }) => resolveFlag(client, flag.id, value, key),
+    mutationFn: ({ reason: value, key }: { reason: string; key: string }) => resolveCase(client, area, schema, record.id, value, key),
     onMutate: () => client.getQueryCache().find({ queryKey }),
     gcTime: 0,
     networkMode: 'always',
@@ -39,14 +49,14 @@ export function Resolution({ flag, stale }: { flag: AdminRideFlag; stale: boolea
       try {
         // Signing out or switching staff removes the previous session's queries.
         if (!previousQuery || client.getQueryCache().find({ queryKey }) !== previousQuery) return;
-        unresolved.current = error && unclearOutcome(error) ? { key, reason: value } : null;
-        if (answer) client.setQueryData<AdminRideFlag>(queryKey, (cached) => cached && answer);
+        unresolved.current = error && unclearOutcome(error, area) ? { key, reason: value } : null;
+        if (answer) client.setQueryData<T>(queryKey, (cached) => cached && answer);
         await Promise.all([
-          client.invalidateQueries({ queryKey: ['ride-flags'] }),
+          client.invalidateQueries({ queryKey: [area] }),
           statusOf(error) === 403 && client.invalidateQueries({ queryKey: meKey }),
         ]);
         if (error) {
-          setMessage({ alert: resolveError(error) });
+          setMessage({ alert: resolveError(error, area) });
         } else {
           setOpen(false);
           setMessage({ status: copy.resolved });
@@ -57,12 +67,15 @@ export function Resolution({ flag, stale }: { flag: AdminRideFlag; stale: boolea
     },
   });
 
-  // A refetch that shows the flag resolved by someone else while the step is open
+  // A refetch that shows the record resolved by someone else while the step is open
   if (resolved && open) {
     setOpen(false);
     const kept = message.alert === copy.errors.unknown || message.alert === copy.errors.alreadyResolved;
     if (!sending && !kept) setMessage({ status: copy.resolvedMeanwhile });
   }
+
+  // Permission lost while the step is open (any /me answer): close the step, the read-only line takes over
+  if (!canResolve && open) setOpen(false);
 
   function start() {
     if (inFlight.current || sending || stale) return;
@@ -83,7 +96,7 @@ export function Resolution({ flag, stale }: { flag: AdminRideFlag; stale: boolea
   function submit(event: SubmitEvent<HTMLFormElement>) {
     event.preventDefault();
     if (inFlight.current || sending || stale) return;
-    const parsed = resolveRideFlagSchema.safeParse({ reason });
+    const parsed = reasonSchema.safeParse({ reason });
     setMessage({});
     setInvalid(!parsed.success);
     if (!parsed.success) {
@@ -100,24 +113,26 @@ export function Resolution({ flag, stale }: { flag: AdminRideFlag; stale: boolea
 
   return (
     <section aria-labelledby={titleId}>
-      <h2 id={titleId} ref={heading} tabIndex={-1}>{copy.title}</h2>
-      <p className="staff-status" role="status">{sending ? shared.working : message.status}</p>
+      <h2 id={titleId} ref={heading} tabIndex={-1}>{shared.title}</h2>
+      <p className="staff-status" role="status">{sending ? actions.working : message.status}</p>
       {message.alert && <p role="alert">{message.alert}</p>}
       {resolved ? (
         <dl>
-          <dt>{copy.resolvedBy}</dt>
-          <dd>{flag.resolvedByName ?? strings.driverVerifications.none}</dd>
-          <dt>{copy.resolvedAt}</dt>
-          <dd>{flag.resolvedAt && <Timestamp value={flag.resolvedAt} />}</dd>
-          <dt>{copy.reason}</dt>
-          <dd><bdi className="note-body">{flag.resolutionReason ?? strings.driverVerifications.none}</bdi></dd>
+          <dt>{shared.resolvedBy}</dt>
+          <dd>{record.resolvedByName ?? strings.driverVerifications.none}</dd>
+          <dt>{shared.resolvedAt}</dt>
+          <dd>{record.resolvedAt && <Timestamp value={record.resolvedAt} />}</dd>
+          <dt>{shared.reason}</dt>
+          <dd><bdi className="note-body">{record.resolutionReason ?? strings.driverVerifications.none}</bdi></dd>
         </dl>
+      ) : !canResolve ? (
+        <p>{copy.readOnly}</p>
       ) : open ? (
         <Step title={copy.question} fallback={heading}>
           <p>{copy.consequence}</p>
           <form className="auth-form staff-form" noValidate onSubmit={submit}>
             <label>
-              {copy.reason}
+              {shared.reason}
               <textarea
                 ref={field}
                 name="reason"
@@ -131,13 +146,13 @@ export function Resolution({ flag, stale }: { flag: AdminRideFlag; stale: boolea
                 aria-describedby={invalid ? errorId : undefined}
               />
             </label>
-            {invalid && <p id={errorId} role="alert">{shared.invalidReason}</p>}
+            {invalid && <p id={errorId} role="alert">{actions.invalidReason}</p>}
             {/* aria-disabled while stale: focus survives a refetch on window focus */}
             <button className="auth-button" type="submit" disabled={sending} aria-disabled={sending || stale}>
-              {copy.confirm}
+              {shared.confirm}
             </button>
             <button className="auth-button" type="button" disabled={sending} onClick={cancel}>
-              {shared.cancel}
+              {actions.cancel}
             </button>
           </form>
         </Step>
