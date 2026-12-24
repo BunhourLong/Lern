@@ -1,5 +1,6 @@
 import { adminDriverRatingsPageSchema, adminDriverRidesPageSchema, type Money } from '@lern/contracts';
 import { useId, useRef, type ReactNode } from 'react';
+import { Link } from 'react-router';
 import { strings } from '../strings/strings';
 import { currentRide, loadError, useAccountPages, type AccountSection, type Area } from './api';
 
@@ -129,7 +130,7 @@ export function Rides({ area, userId }: { area: Area; userId: string }) {
             {current ? (
               <dl>
                 <dt>{copy.rideId}</dt>
-                <dd>{current.id}</dd>
+                <dd><Link to={`/rides/${current.id}`}>{current.id}</Link></dd>
                 <dt>{attemptCopy.status}</dt>
                 <dd>{copy.rideStatuses[current.status]}</dd>
                 <dt>{copy.vehicle}</dt>
@@ -145,7 +146,7 @@ export function Rides({ area, userId }: { area: Area; userId: string }) {
       }}
       row={(ride) => (
         <tr key={ride.id}>
-          <th scope="row">{ride.id}</th>
+          <th scope="row"><Link to={`/rides/${ride.id}`}>{ride.id}</Link></th>
           <td>{copy.rideStatuses[ride.status]}</td>
           <td>{copy.vehicleTypes[ride.vehicleType]}</td>
           <td>{money(ride.fare)}</td>

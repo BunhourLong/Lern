@@ -1,4 +1,5 @@
 import type { RouteObject } from 'react-router';
+import { OpenByIdPage } from './accounts/OpenByIdPage';
 import { AuditLogPage } from './audit/AuditLogPage';
 import { LoginPage } from './auth/LoginPage';
 import { MfaCallbackPage } from './auth/MfaCallbackPage';
@@ -6,17 +7,18 @@ import { RequirePermission, RequireSession } from './auth/session';
 import { DriverVerificationPage } from './driver-verifications/DriverVerificationPage';
 import { DriverVerificationsPage } from './driver-verifications/DriverVerificationsPage';
 import { DriverPage } from './drivers/DriverPage';
-import { DriversPage } from './drivers/DriversPage';
 import { HomePage } from './home/HomePage';
 import { AcceptInvitePage } from './invites/AcceptInvitePage';
 import { InvitesPage } from './invites/InvitesPage';
 import { AppLayout } from './layout/AppLayout';
 import { NotFoundPage } from './layout/NotFoundPage';
+import { RidePage } from './rides/RidePage';
 import { rolesReadPermissions } from './roles/api';
 import { RoleDetailPage } from './roles/RoleDetailPage';
 import { RolesListPage } from './roles/RolesListPage';
 import { StaffDetailPage } from './staff/StaffDetailPage';
 import { StaffListPage } from './staff/StaffListPage';
+import { strings } from './strings/strings';
 import { UserPage } from './users/UserPage';
 import { UsersPage } from './users/UsersPage';
 
@@ -62,7 +64,7 @@ export const routes: RouteObject[] = [
         {
           element: <RequirePermission permission="drivers.view" />,
           children: [
-            { path: '/drivers', element: <DriversPage /> },
+            { path: '/drivers', element: <OpenByIdPage key="drivers" area="drivers" label={strings.drivers.driverId} /> },
             { path: '/drivers/:userId', element: <DriverPage /> },
           ],
         },
@@ -71,6 +73,13 @@ export const routes: RouteObject[] = [
           children: [
             { path: '/users', element: <UsersPage /> },
             { path: '/users/:userId', element: <UserPage /> },
+          ],
+        },
+        {
+          element: <RequirePermission permission="rides.view" />,
+          children: [
+            { path: '/rides', element: <OpenByIdPage key="rides" area="rides" label={strings.drivers.rideId} /> },
+            { path: '/rides/:rideId', element: <RidePage /> },
           ],
         },
         { path: '*', element: <NotFoundPage /> },

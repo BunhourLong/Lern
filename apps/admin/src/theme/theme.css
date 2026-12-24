@@ -418,3 +418,47 @@ a {
 .qr-text {
   white-space: pre-wrap;
 }
+
+/* A ride's trip path: the drawing with its places beside it, or below on a narrow screen */
+.trip {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: 1rem;
+}
+
+.trip figure {
+  flex: 0 1 24rem;
+  min-width: 0;
+  margin: 1rem 0;
+}
+
+.trip-map {
+  box-sizing: border-box;
+  display: block;
+  width: 100%;
+  aspect-ratio: 1;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+}
+
+.trip-map path {
+  fill: none;
+  stroke: var(--primary);
+  stroke-width: 3;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  vector-effect: non-scaling-stroke;
+}
+
+.trip-map circle {
+  fill: var(--text);
+}
+
+.trip-map rect {
+  fill: none;
+  stroke: var(--text);
+  stroke-width: 2;
+  vector-effect: non-scaling-stroke;
+}

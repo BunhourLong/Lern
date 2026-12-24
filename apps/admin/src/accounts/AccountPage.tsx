@@ -4,7 +4,7 @@ import { Link } from 'react-router';
 import { strings } from '../strings/strings';
 import { accountKey, getAccount, loadError, type Area } from './api';
 
-// One person's page: the record every section depends on, then what `children` makes of it
+// One account's or ride's page: the record every section depends on, then what `children` makes of it
 export function AccountPage<T>({ area, userId, name, schema, children }: {
   area: Area;
   userId: string;
