@@ -16,6 +16,7 @@ import { AdminDriversService } from './admin-drivers.service';
 import { AdminInvitesController } from './admin-invites.controller';
 import { AdminInvitesRepository } from './admin-invites.repository';
 import { AdminInvitesService } from './admin-invites.service';
+import { AdminRideFlagsController } from './admin-ride-flags.controller';
 import { AdminRidesController } from './admin-rides.controller';
 import { AdminRidesService } from './admin-rides.service';
 import { AdminRolesController } from './admin-roles.controller';
@@ -69,6 +70,7 @@ export class AdminModule {
         AdminDriversController,
         AdminUsersController,
         AdminRidesController,
+        AdminRideFlagsController,
       ],
       providers: [
         AdminAuditRepository,

@@ -25,4 +25,5 @@ export * from './admin-invites.schema';
 export * from './admin-driver-verifications.schema';
 export * from './admin-drivers.schema';
 export * from './admin-rides.schema';
+export * from './admin-ride-flags.schema';
 export * from './admin-users.schema';

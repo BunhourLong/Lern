@@ -1,6 +1,8 @@
 import {
   type AdminDriverRatingsPage,
   type AdminRideDetail,
+  type AdminRideFlag,
+  type AdminRideFlagListQuery,
   type CancelReason,
   type DRIVER_RESTRICTED_REASON,
   type CreateRating,
@@ -81,11 +83,19 @@ const LINES = `json_build_object(
   'bookingFee', json_build_object('amountMinor', (q.breakdown->>'bookingFeeMinor')::bigint, 'currency', r.currency)
 )`;
 
-// The one rule for a ride staff open by id: $1 the ride, $2 the caller's own app user (never a ride they were on), $3
-// their window in days; NULL = none. driver_id is NULL while searching, hence IS DISTINCT FROM behind the $2 check.
-const STAFF_RIDE = `r.id = $1
-  AND ($2::uuid IS NULL OR (r.rider_id <> $2 AND r.driver_id IS DISTINCT FROM $2))
+// The one rule for what of a ride (r) staff may open: $2 the caller's own app user (never a ride they were on), $3 their
+// window in days; NULL = none. driver_id is NULL while searching, hence IS DISTINCT FROM behind the $2 check.
+const STAFF_SCOPE = `($2::uuid IS NULL OR (r.rider_id <> $2 AND r.driver_id IS DISTINCT FROM $2))
   AND ($3::int IS NULL OR r.created_at >= now() - make_interval(days => $3::int))`;
+const STAFF_RIDE = `r.id = $1 AND ${STAFF_SCOPE}`;
+
+// A stuck-trip flag as staff read it (f = ride_flags, r = rides, s = the staff member who resolved it)
+const iso = (col: string, fraction = 'MS') => `to_char(${col} AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.${fraction}"Z"')`;
+const FLAG = `f.id::text AS id, f.ride_id AS "rideId", r.status AS "rideStatus", f.reason, ${iso('f.created_at')} AS "createdAt",
+  ${iso('f.resolved_at')} AS "resolvedAt", s.display_name AS "resolvedByName", f.resolution_reason AS "resolutionReason"`;
+const FLAG_FROM = `FROM ride_flags f JOIN rides r ON r.id = f.ride_id LEFT JOIN staff_users s ON s.id = f.resolved_by`;
+const FLAG_STATUS = { open: 'AND f.resolved_at IS NULL', resolved: 'AND f.resolved_at IS NOT NULL' } as const;
+export type StaffFlagRow = AdminRideFlag & { cursorAt: string };
 
 @Injectable()
 export class RidesRepository {
@@ -238,6 +248,47 @@ export class RidesRepository {
     return row;
   }
 
+  // Flags of rides the caller may open, newest first
+  staffFlags(
+    { rideId, status }: Pick<AdminRideFlagListQuery, 'rideId' | 'status'>,
+    ownUserId: string | null,
+    maxAgeDays: number | null,
+    after: { at: string; id: string } | null,
+    limit: number,
+  ): Promise<StaffFlagRow[]> {
+    return this.db.query<StaffFlagRow[]>(
+      `SELECT ${FLAG}, ${iso('f.created_at', 'US')} AS "cursorAt" ${FLAG_FROM}
+       WHERE ($1::uuid IS NULL OR f.ride_id = $1) AND ${STAFF_SCOPE} ${status ? FLAG_STATUS[status] : ''}
+         AND ($4::timestamptz IS NULL OR (f.created_at, f.id) < ($4::timestamptz, $5::bigint))
+       ORDER BY f.created_at DESC, f.id DESC
+       LIMIT $6`,
+      [rideId ?? null, ownUserId, maxAgeDays, after?.at ?? null, after?.id ?? null, limit],
+    );
+  }
+
+  async staffFlag(flagId: string, ownUserId: string | null, maxAgeDays: number | null, m = this.db.manager): Promise<AdminRideFlag | undefined> {
+    const [row] = await m.query<AdminRideFlag[]>(`SELECT ${FLAG} ${FLAG_FROM} WHERE f.id = $1 AND ${STAFF_SCOPE}`, [flagId, ownUserId, maxAgeDays]);
+    return row;
+  }
+
+  // Guarded: only an open flag of a ride the caller may open. The ride itself is not touched.
+  async resolveStaffFlag(
+    m: EntityManager,
+    flagId: string,
+    staffId: string,
+    reason: string,
+    ownUserId: string | null,
+    maxAgeDays: number | null,
+  ): Promise<boolean> {
+    const [, count] = await m.query<[unknown[], number]>(
+      `UPDATE ride_flags f SET resolved_at = now(), resolved_by = $4, resolution_reason = $5
+       FROM rides r
+       WHERE f.id = $1 AND f.resolved_at IS NULL AND r.id = f.ride_id AND ${STAFF_SCOPE}`,
+      [flagId, ownUserId, maxAgeDays, staffId, reason],
+    );
+    return count === 1;
+  }
+
   // Rides of one side, newest first. The row comparison picks up after the cursor (null: the first page), and
   // matches the partial history indexes. cursorAt keeps microseconds (a JS Date would skip or repeat rows).
   // maxAgeDays hides older rides (staff with a window), by the DB clock.
@@ -309,8 +360,9 @@ export class RidesRepository {
 
   // Stuck trips (PLAN.md M5): opens a flag for each in_progress ride whose driver sent no point for gapS (the trip
   // start counts as a sign of life) or that has been in progress for capS. Flag only: the ride is not touched.
-  // Rides with an open flag for that reason are left out before the LIMIT, so they never crowd out new ones;
-  // ON CONFLICT covers two reconcilers racing. Returns the reasons of the flags opened.
+  // Rides with an open flag for that reason, or one resolved less than that reason's wait ago (the clock starts again),
+  // are left out before the LIMIT, so they never crowd out new ones; ON CONFLICT covers two reconcilers racing.
+  // Returns the reasons of the flags opened.
   async flagStuck(gapS: number, capS: number, limit: number): Promise<string[]> {
     const rows = await this.db.query<{ reason: string }[]>(
       `WITH trip AS (
@@ -319,13 +371,15 @@ export class RidesRepository {
          FROM rides r LEFT JOIN driver_locations l ON l.driver_id = r.driver_id
          WHERE r.status = 'in_progress'
        ), due AS (
-         SELECT id, 'no_heartbeat' AS reason FROM trip WHERE GREATEST(received_at, started_at) < now() - make_interval(secs => $1)
+         SELECT id, 'no_heartbeat' AS reason, make_interval(secs => $1) AS wait
+         FROM trip WHERE GREATEST(received_at, started_at) < now() - make_interval(secs => $1)
          UNION ALL
-         SELECT id, 'over_cap' FROM trip WHERE started_at < now() - make_interval(secs => $2)
+         SELECT id, 'over_cap', make_interval(secs => $2) FROM trip WHERE started_at < now() - make_interval(secs => $2)
        )
        INSERT INTO ride_flags (ride_id, reason)
        SELECT id, reason FROM due
-       WHERE NOT EXISTS (SELECT 1 FROM ride_flags f WHERE f.ride_id = due.id AND f.reason = due.reason AND f.resolved_at IS NULL)
+       WHERE NOT EXISTS (SELECT 1 FROM ride_flags f WHERE f.ride_id = due.id AND f.reason = due.reason
+                           AND (f.resolved_at IS NULL OR f.resolved_at > now() - due.wait))
        LIMIT $3
        ON CONFLICT (ride_id, reason) WHERE resolved_at IS NULL DO NOTHING
        RETURNING reason`,

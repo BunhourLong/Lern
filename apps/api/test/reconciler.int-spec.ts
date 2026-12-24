@@ -5,6 +5,7 @@ import type { App } from 'supertest/types';
 import { DataSource } from 'typeorm';
 import { MatchingService } from '../src/matching/matching.service';
 import { type Actor, bootApp, signIn } from './support/actors';
+import { holdLock } from './support/gate';
 import { isolatedDatabase } from './support/isolated-database';
 import { assign, offer } from './support/offers';
 
@@ -167,12 +168,51 @@ describe('stuck trips', () => {
     expect(await flags(short.id)).toEqual([]);
   });
 
-  it('flags again only after an admin resolved the previous flag', async () => {
+  // As if the flag had been resolved `agoS` ago
+  const resolveFlags = (rideId: string, agoS: number) =>
+    db().query('UPDATE ride_flags SET resolved_at = now() - make_interval(secs => $2) WHERE ride_id = $1', [rideId, agoS]);
+  const openStates = async (rideId: string) => (await flags(rideId)).map((f) => [f.reason, f.resolved_at === null]);
+
+  it('flags again only once a resolved trip is still stuck a full gap later', async () => {
     const stuck = await trip(601, 900);
     await reconcile();
-    await db().query(`UPDATE ride_flags SET resolved_at = now() WHERE ride_id = $1`, [stuck.id]);
+    await resolveFlags(stuck.id, 0);
+    expect(await reconcile()).toEqual(none);
+    await resolveFlags(stuck.id, 599);
+    expect(await reconcile()).toEqual(none);
+    await resolveFlags(stuck.id, 601);
     expect(await reconcile()).toEqual({ ...none, stuckNoHeartbeat: 1 });
-    expect((await flags(stuck.id)).map((f) => f.resolved_at === null)).toEqual([false, true]);
+    expect(await openStates(stuck.id)).toEqual([['no_heartbeat', false], ['no_heartbeat', true]]);
+  });
+
+  it('gives a resolved over-cap trip its own 2 h', async () => {
+    const long = await trip(0, 7201);
+    await reconcile();
+    await resolveFlags(long.id, 600);
+    expect(await reconcile()).toEqual(none);
+    await resolveFlags(long.id, 7199);
+    expect(await reconcile()).toEqual(none);
+    await resolveFlags(long.id, 7201);
+    expect(await reconcile()).toEqual({ ...none, stuckOverCap: 1 });
+  });
+
+  it('does not let a resolved no-heartbeat flag hold back an over-cap one', async () => {
+    const stuck = await trip(601, 900);
+    await reconcile();
+    await resolveFlags(stuck.id, 0);
+    await db().query(`UPDATE ride_events SET created_at = now() - interval '7201 seconds' WHERE ride_id = $1 AND status = 'in_progress'`, [stuck.id]);
+    expect(await reconcile()).toEqual({ ...none, stuckOverCap: 1 });
+    expect(await openStates(stuck.id)).toEqual([['no_heartbeat', false], ['over_cap', true]]);
+  });
+
+  it('opens nothing while a resolve is uncommitted, or just after it commits', async () => {
+    const stuck = await trip(601, 900);
+    await reconcile();
+    await using resolving = await holdLock(db(), 'UPDATE ride_flags SET resolved_at = now() WHERE ride_id = $1', [stuck.id]);
+    expect(await reconcile()).toEqual(none);
+    await resolving.release();
+    expect(await reconcile()).toEqual(none);
+    expect(await openStates(stuck.id)).toEqual([['no_heartbeat', false]]);
   });
 
   it('never flags a ride that is not in_progress', async () => {

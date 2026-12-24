@@ -4,6 +4,9 @@ import {
   type AdminDriverRidesPage,
   type AdminDriverVerificationListQuery,
   type AdminRideDetail,
+  type AdminRideFlag,
+  type AdminRideFlagListQuery,
+  type AdminRideFlagsPage,
   type CancelReason,
   DRIVER_RESTRICTED_REASON,
   type CreateRating,
@@ -28,7 +31,7 @@ import { OutboxService } from '../outbox/outbox.service';
 import { PricingService } from '../pricing/pricing.service';
 import { DriversService } from '../drivers/drivers.service';
 import { runIdempotentTx } from '../shared/idempotency/idempotency.interceptor';
-import { decodeKeysetCursor, encodeKeysetCursor, uuidCursorIdSchema } from '../shared/pagination/cursor';
+import { bigintCursorIdSchema, decodeKeysetCursor, encodeKeysetCursor, uuidCursorIdSchema } from '../shared/pagination/cursor';
 import { MatchingQueue } from '../shared/queue/matching-queue';
 import { type MatchableRide, RidesRepository, type RideSide } from './rides.repository';
 
@@ -243,6 +246,34 @@ export class RidesService {
     const places = await this.rides.staffPlaces(rideId, ownUserId, maxAgeDays);
     if (!places) throw new NotFoundException('Ride not found');
     return places;
+  }
+
+  // Stuck-trip flags as staff may read them; the same window and own-ride rule as staffDetail
+  async staffFlags(query: AdminRideFlagListQuery, ownUserId: string | null, maxAgeDays: number | null): Promise<AdminRideFlagsPage> {
+    const after = query.cursor === undefined ? null : decodeKeysetCursor(query.cursor, bigintCursorIdSchema);
+    const rows = await this.rides.staffFlags(query, ownUserId, maxAgeDays, after, query.limit + 1);
+    const items = rows.slice(0, query.limit);
+    const last = items.at(-1);
+    // cursorAt isn't in the item schema: the serializer strips it
+    return { items, nextCursor: rows.length > query.limit && last ? encodeKeysetCursor({ at: last.cursorAt, id: last.id }) : null };
+  }
+
+  async staffFlag(flagId: string, ownUserId: string | null, maxAgeDays: number | null, tx?: EntityManager): Promise<AdminRideFlag> {
+    const flag = await this.rides.staffFlag(flagId, ownUserId, maxAgeDays, tx);
+    if (!flag) throw new NotFoundException('Flag not found');
+    return flag;
+  }
+
+  // False: nothing changed (already resolved, or not the caller's to see); staffFlag says which
+  resolveStaffFlag(
+    tx: EntityManager,
+    flagId: string,
+    staffId: string,
+    reason: string,
+    ownUserId: string | null,
+    maxAgeDays: number | null,
+  ): Promise<boolean> {
+    return this.rides.resolveStaffFlag(tx, flagId, staffId, reason, ownUserId, maxAgeDays);
   }
 
   async get(userId: string, rideId: string): Promise<Ride> {
