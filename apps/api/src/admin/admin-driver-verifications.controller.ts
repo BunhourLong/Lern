@@ -35,8 +35,8 @@ import {
 type RangeRequest = IncomingMessage & { range(size: number): { start: number; end: number }[] | -1 | -2 };
 
 // Driver verification review under drivers.verify, the captures themselves under verification.media.view alone. The
-// service re-checks the permission, and refuses the staff member's own driver account, inside its transaction (the route
-// param is the attempt, not the driver). The ip is the socket peer (see StaffAuthController).
+// service refuses the staff member's own driver account (the route param is the attempt, not the driver) and, on a write,
+// re-checks the permission inside its transaction. The ip is the socket peer (see StaffAuthController).
 @AdminRoute()
 @Controller('admin/driver-verifications')
 export class AdminDriverVerificationsController {
@@ -52,8 +52,8 @@ export class AdminDriverVerificationsController {
   @Get(':id')
   @RequirePermission('drivers.verify')
   @ZodSerializerDto(AdminDriverVerificationDetailDto)
-  get(@Param('id', ParseUUIDPipe) id: string): Promise<AdminDriverVerificationDetail> {
-    return this.verifications.get(id);
+  get(@CurrentStaff() s: StaffSessionContext, @Param('id', ParseUUIDPipe) id: string): Promise<AdminDriverVerificationDetail> {
+    return this.verifications.get(s, id);
   }
 
   @Post(':id/approve')

@@ -52,9 +52,11 @@ export class AdminDriverVerificationsService {
     return { items, nextCursor: rows.length > query.limit && last ? encodeKeysetCursor({ at: last.cursorAt, id: last.id }) : null };
   }
 
-  async get(id: string): Promise<AdminDriverVerificationDetail> {
+  async get(actor: StaffActor, id: string): Promise<AdminDriverVerificationDetail> {
     const detail = await this.drivers.reviewDetail(this.db.manager, id.toLowerCase());
     if (!detail) throw new NotFoundException('Verification attempt not found');
+    // It carries the staff-only note on the attempt
+    if (isSelfAction(actor, detail.driver.userId)) throw new ForbiddenException();
     return detail;
   }
 

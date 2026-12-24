@@ -358,6 +358,24 @@ describe('authority', () => {
     expect(await audit(id)).toEqual([]);
   });
 
+  it('hides the staff-only note on their own attempt from staff, super admin included', async () => {
+    const d = await bareDriver();
+    const id = await seed(d, 'submitted');
+    const note = 'internal: licence looks edited';
+    const other = await verifier();
+    expect((await refuse(other, id, { reason: note })).status).toBe(HttpStatus.OK);
+    for (const who of [await verifier(), await superAdmin()]) {
+      await sql('UPDATE staff_users SET linked_user_id = $2 WHERE id = $1', [who.id, d]);
+      const res = await get(`${ROUTE}/${id}`, who);
+      expect(res.status).toBe(HttpStatus.FORBIDDEN);
+      expect(JSON.stringify(res.body)).not.toContain(note);
+      expect((await get(`${ROUTE}/${randomUUID()}`, who)).status).toBe(HttpStatus.NOT_FOUND);
+      await sql('UPDATE staff_users SET linked_user_id = NULL WHERE id = $1', [who.id]);
+    }
+    const res = await get(`${ROUTE}/${id}`, other);
+    expect([res.status, (res.body as AdminDriverVerificationDetail).decisionReason]).toEqual([HttpStatus.OK, note]);
+  });
+
   it('is 403 without drivers.verify and 404 for an unknown attempt', async () => {
     const id = await seed(await bareDriver(), 'submitted');
     const viewer = await staffWithPerms('drivers.view');
