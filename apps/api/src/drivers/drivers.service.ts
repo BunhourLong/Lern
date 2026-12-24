@@ -175,6 +175,11 @@ export class DriversService {
     );
   }
 
+  // Booking's lock on the rider's own driver row, if they have one
+  lockState(tx: EntityManager, userId: string): Promise<AdminDriverState | undefined> {
+    return this.drivers.lockState(tx, userId);
+  }
+
   // Staff views (admin); the caller checks who may read them
   adminDetail(userId: string): Promise<AdminDriverDetail | undefined> {
     return this.drivers.adminDetail(userId);
@@ -283,6 +288,12 @@ export class DriversService {
       // Going offline never checks: a driver in debt must be able to stop
       const limitMinor = this.config.DRIVER_DEBT_LIMIT_MINOR;
       if (await this.drivers.move(tx, userId, online ? 'go_online' : 'go_offline', online ? limitMinor : undefined)) {
+        // A new statement, after the UPDATE: a booking it waited for is invisible to the UPDATE's own snapshot
+        const rideStatus = online ? await this.drivers.passengerRideStatus(tx, userId) : undefined;
+        if (rideStatus) {
+          const message = 'Cancel your passenger ride or wait for it to end before going online';
+          throw new ConflictException({ statusCode: HttpStatus.CONFLICT, code: 'PASSENGER_RIDE_ACTIVE', message, rideStatus });
+        }
         return { availability: target };
       }
       // The move missed: a simultaneous identical request (a double tap) may have made it first, or staff suspended or

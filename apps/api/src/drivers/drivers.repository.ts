@@ -16,6 +16,7 @@ import {
   type EarningsQuery,
   type KycProviderName,
   type LivenessPrompt,
+  type RideStatus,
   type VerificationRefusalReason,
   driverTransition,
 } from '@lern/contracts';
@@ -128,6 +129,15 @@ export class DriversRepository {
       limitMinor === undefined ? [driverId, from, to, action] : [driverId, from, to, action, limitMinor],
     );
     return rows.length === 1;
+  }
+
+  // The caller's active ride as a passenger; the statuses match the rides_one_active_per_rider index
+  async passengerRideStatus(tx: EntityManager, userId: string): Promise<RideStatus | undefined> {
+    const [row] = await tx.query<{ status: RideStatus }[]>(
+      `SELECT status FROM rides WHERE rider_id = $1 AND status IN ('searching', 'driver_assigned', 'driver_arrived', 'in_progress')`,
+      [userId],
+    );
+    return row?.status;
   }
 
   // SUM over bigint is numeric (a string in node-pg), so the comparison stays in SQL.

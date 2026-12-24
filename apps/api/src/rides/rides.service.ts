@@ -78,6 +78,12 @@ export class RidesService {
         const quote = await this.pricing.findQuote(tx, riderId, quoteId);
         if (!quote) throw new NotFoundException('Quote not found');
         if (quote.expired) throw new GoneException('Quote expired, request a new one');
+        // Row lock, held to commit: going online waits for it, then sees this ride (DriversService.setOnline)
+        const availability = (await this.drivers.lockState(tx, riderId))?.availability;
+        if (availability && availability !== 'offline') {
+          const message = 'Finish any offer or trip and go offline before booking a ride';
+          throw new ConflictException({ statusCode: HttpStatus.CONFLICT, code: 'DRIVER_NOT_OFFLINE', message, availability });
+        }
         return this.rides.insert(tx, riderId, { quoteId, ...quote });
       }, {
         afterCommit: (ride) => {

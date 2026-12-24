@@ -334,7 +334,10 @@ describe('GET /me/active-ride', () => {
   it('shows both sides for a user who is riding one ride and driving another', async () => {
     const user = await signIn(app);
     const own = (await book(user, (await newQuote(user)).id).expect(201)).body as Ride;
-    const driving = await assign(app, await verifiedDriver('remork', user), (await searchingRide()).id);
+    const me = await verifiedDriver('remork', user);
+    // Going online with an active passenger ride is refused (M9.3): seed the overlap that can still exist
+    await db().query(`UPDATE drivers SET availability = 'available' WHERE user_id = $1`, [me.id]);
+    const driving = await assign(app, me, (await searchingRide()).id);
     expect((await activeRides(await signIn(app, user.phone)).expect(200)).body).toEqual({ rider: own, driver: driving, offer: null });
   });
 
