@@ -5,12 +5,14 @@ import { AccountPage } from '../accounts/AccountPage';
 import { money, Timestamp } from '../accounts/sections';
 import { hasPermission, useSession, type PermissionRequirement } from '../auth/session';
 import { NotFoundPage } from '../layout/NotFoundPage';
+import { flagPermissions } from '../ride-flags/api';
 import { strings } from '../strings/strings';
 import { TripPath } from './TripPath';
 
 const copy = strings.rides;
 const rideCopy = strings.drivers;
 const attemptCopy = strings.driverVerifications;
+const flagCopy = strings['ride-flags'];
 
 // Basis points as digits, never divided: at least two decimals, no other trailing zero
 function multiplier(basisPoints: number) {
@@ -60,6 +62,9 @@ function Ride({ rideId }: { rideId: string }) {
             <dt>{copy.cancelReason}</dt>
             <dd>{ride.cancelReason === null ? attemptCopy.none : copy.cancelReasons[ride.cancelReason]}</dd>
           </dl>
+          {can(flagPermissions) && (
+            <Link to={`/ride-flags?status=all&rideId=${ride.id}`}>{flagCopy.ridePageLink}</Link>
+          )}
           <Fare ride={ride} />
           <Timeline events={ride.timeline} />
           <TripPath rideId={rideId} allowed={can('rides.trip_points.view')} />

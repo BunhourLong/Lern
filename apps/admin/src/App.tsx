@@ -12,6 +12,9 @@ import { AcceptInvitePage } from './invites/AcceptInvitePage';
 import { InvitesPage } from './invites/InvitesPage';
 import { AppLayout } from './layout/AppLayout';
 import { NotFoundPage } from './layout/NotFoundPage';
+import { flagPermissions } from './ride-flags/api';
+import { RideFlagPage } from './ride-flags/RideFlagPage';
+import { RideFlagsPage } from './ride-flags/RideFlagsPage';
 import { RidePage } from './rides/RidePage';
 import { rolesReadPermissions } from './roles/api';
 import { RoleDetailPage } from './roles/RoleDetailPage';
@@ -80,6 +83,13 @@ export const routes: RouteObject[] = [
           children: [
             { path: '/rides', element: <OpenByIdPage key="rides" area="rides" label={strings.drivers.rideId} /> },
             { path: '/rides/:rideId', element: <RidePage /> },
+          ],
+        },
+        {
+          element: <RequirePermission permission={flagPermissions} />,
+          children: [
+            { path: '/ride-flags', element: <RideFlagsPage /> },
+            { path: '/ride-flags/:flagId', element: <RideFlagPage /> },
           ],
         },
         { path: '*', element: <NotFoundPage /> },
