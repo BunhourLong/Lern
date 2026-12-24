@@ -82,6 +82,9 @@ async function listen(a: Actor) {
   };
 }
 
+// No ids named and no driver position
+const NOTHING_HELD = { held: { rider: null, driver: null, offer: null }, connectivity: null };
+
 beforeAll(async () => {
   // Own database: the race gates count lock waiters database-wide
   app = await bootApp({}, { DATABASE_URL: await isolatedDatabase(), ADMIN_ENABLED: true, STAFF_MFA_PROVIDER: 'dev' });
@@ -454,7 +457,7 @@ describe('busy driver intervention', () => {
     expect(await events()).toEqual([]);
     expect(await audit(d.id)).toHaveLength(1);
     expect(await offered()).toEqual([{ driver_id: d.id, status: 'cancelled' }]);
-    await http().get('/me/active-ride').set(d.auth).expect(200, { rider: null, driver: null, offer: null });
+    await http().get('/me/active-ride').set(d.auth).expect(200, { rider: null, driver: null, offer: null, ...NOTHING_HELD });
     const next = await bareDriver('verified', 'available');
     await sql(`INSERT INTO driver_locations (driver_id, position, recorded_at)
                VALUES ($1, ST_SetSRID(ST_MakePoint($2, $3), 4326)::geography, now())`, [next, pickup.lng, pickup.lat]);
@@ -484,7 +487,7 @@ describe('busy driver intervention', () => {
     expect(await events()).toEqual([{ seq: version, status: 'cancelled', actor_id: null, staff_actor_id: s.id, cancel_reason: 'driver_restricted' }]);
     expect(await audit(d.id)).toMatchObject([{ staffUserId: s.id, reason: 'private note', before: { availability: 'on_trip' }, after: { availability: 'offline' } }]);
     expect(await sql('SELECT 1 FROM driver_ledger_entries WHERE ride_id = $1', [ride.id])).toEqual([]);
-    await http().get('/me/active-ride').set(rider.auth).expect(200, { rider: null, driver: null, offer: null });
+    await http().get('/me/active-ride').set(rider.auth).expect(200, { rider: null, driver: null, offer: null, ...NOTHING_HELD });
   });
 
   it.each(['reserved', 'assigned'] as const)('rolls back all %s effects when audit fails', async (stage) => {

@@ -1,9 +1,11 @@
-import type { AdminDriverState, Offer, Ride } from '@lern/contracts';
+import type { ActiveRides, ActiveRidesQuery, AdminDriverState, Offer, Point, Ride } from '@lern/contracts';
 import { ConflictException, HttpStatus, Inject, Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { DataSource, type EntityManager } from 'typeorm';
 import { DriversService } from '../drivers/drivers.service';
+import { LocationService } from '../location/location.service';
 import { OutboxService } from '../outbox/outbox.service';
 import { RidesService } from '../rides/rides.service';
+import { roundPoint } from '../shared/geo';
 import { runIdempotentTx } from '../shared/idempotency/idempotency.interceptor';
 import { MatchingQueue, type Retry } from '../shared/queue/matching-queue';
 import { searchRadiusM } from './domain/search-radius';
@@ -22,6 +24,11 @@ type ReconcileCount =
   | 'stuckNoHeartbeat'
   | 'stuckOverCap';
 
+const ENDED: ReadonlySet<Ride['status']> = new Set(['completed', 'cancelled', 'no_driver_found']);
+// The driver side keeps exact places only while the job or the offer is still theirs to act on: an offer past its
+// expiry but not swept yet is not
+const coarse = <T extends { pickup: Point; dropoff: Point }>(x: T): T => ({ ...x, pickup: roundPoint(x.pickup), dropoff: roundPoint(x.dropoff) });
+
 // Rolls an accept or decline back when the offer or the ride is no longer in a state that allows it
 class NotAccepted extends Error {}
 
@@ -34,6 +41,7 @@ export class MatchingService {
     private readonly db: DataSource,
     private readonly drivers: DriversService,
     private readonly eta: EtaProvider,
+    private readonly location: LocationService,
     private readonly offers: MatchingRepository,
     private readonly outbox: OutboxService,
     private readonly queue: MatchingQueue,
@@ -162,8 +170,27 @@ export class MatchingService {
     this.queue.sync(rideId).catch((err: Error) => this.logger.warn(`sync of ${rideId} not queued: ${err.message}`));
   }
 
-  async pendingOffer(driverId: string): Promise<Offer | null> {
-    return (await this.offers.pendingFor(driverId)) ?? null;
+  // One snapshot for every part: read apart, an accept committing in between loses the job from both. Reads only,
+  // no locks, so no lock order and no serialization failure.
+  activeRides(userId: string, ids: ActiveRidesQuery): Promise<ActiveRides> {
+    return this.db.transaction('REPEATABLE READ', async (m) => {
+      const { rider, driver } = await this.rides.active(m, userId);
+      const offer = (await this.offers.pendingFor(m, userId)) ?? null;
+      const held = await this.rides.held(m, userId, { rider: ids.riderRideId, driver: ids.driverRideId });
+      const heldOffer = (ids.offerId && (await this.offers.snapshot(ids.offerId, userId, m))) || null;
+      const connectivity = rider && (await this.location.connectivity(m, rider.id, this.config.DRIVER_STALE_SECONDS));
+      return {
+        rider,
+        driver,
+        offer,
+        held: {
+          rider: held.rider,
+          driver: held.driver && ENDED.has(held.driver.status) ? coarse(held.driver) : held.driver,
+          offer: heldOffer && heldOffer.id !== offer?.id ? coarse(heldOffer) : heldOffer,
+        },
+        connectivity,
+      };
+    });
   }
 
   // 404 unless it's the caller's offer; otherwise 409 with the offer to reconcile with

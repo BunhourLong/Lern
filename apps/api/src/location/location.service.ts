@@ -1,5 +1,6 @@
 import {
   DRIVER_POSITION_EVENT,
+  type DriverConnectivity,
   type DriverPosition,
   type LocationPoint,
   type LocationResult,
@@ -8,10 +9,11 @@ import {
 } from '@lern/contracts';
 import { Injectable } from '@nestjs/common';
 import { Redis } from 'ioredis';
-import { DataSource } from 'typeorm';
+import { DataSource, type EntityManager } from 'typeorm';
 import { DriversService } from '../drivers/drivers.service';
 import { OutboxService } from '../outbox/outbox.service';
 import { RealtimeGateway } from '../realtime/realtime.gateway';
+import { roundPoint } from '../shared/geo';
 import { consume } from '../shared/redis/rate-limit';
 import { LocationRepository, type NearbyDriver } from './location.repository';
 
@@ -50,6 +52,12 @@ export class LocationService {
     return this.locations.tripPoints(rideId, limit);
   }
 
+  // Whether the driver of this ride has been silent for staleS, read in the caller's tx. The caller decides who may
+  // see it; null without an assigned driver or a position from them.
+  connectivity(m: EntityManager, rideId: string, staleS: number): Promise<DriverConnectivity | null> {
+    return this.locations.connectivity(m, rideId, staleS);
+  }
+
   // Nearest available drivers by straight line; road ETA re-ranking is M4's
   nearby(p: Point, radiusM: number, limit: number): Promise<NearbyDriver[]> {
     return this.locations.nearby(p, radiusM, limit);
@@ -68,10 +76,9 @@ export class LocationService {
     }
   }
 
-  // What a rider's map shows: positions rounded to 3 decimals (~110 m), no ids (PLAN-notes: rider nearby view)
+  // What a rider's map shows: rounded positions, no ids (PLAN-notes: rider nearby view)
   async forRider(p: Point): Promise<NearbyDrivers> {
-    const round = (v: number) => Math.round(v * 1000) / 1000;
     const drivers = await this.nearby(p, 3000, 10);
-    return { drivers: drivers.map((d) => ({ lat: round(d.lat), lng: round(d.lng) })) };
+    return { drivers: drivers.map(roundPoint) };
   }
 }

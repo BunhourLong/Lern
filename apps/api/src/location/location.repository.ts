@@ -1,16 +1,26 @@
-import { DRIVER_CONNECTIVITY_EVENT, type DriverPosition, type LocationPoint, type LocationResult, type Point } from '@lern/contracts';
+import {
+  DRIVER_CONNECTIVITY_EVENT,
+  type DriverConnectivity,
+  type DriverPosition,
+  type LocationPoint,
+  type LocationResult,
+  type Point,
+} from '@lern/contracts';
 import { Injectable } from '@nestjs/common';
-import { DataSource } from 'typeorm';
+import { DataSource, type EntityManager } from 'typeorm';
 
 const ACTIVE = `('driver_assigned', 'driver_arrived', 'in_progress')`;
 
+// lastSeenAt: the row's received_at as ISO-8601 UTC, server clock
+const LAST_SEEN = `to_char(l.received_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')`;
+
 // Invariant 7: the statement that changes stale_ride_id (CTE `l`: ride_id, rider_id, received_at) also queues
-// driver:connectivity to that ride's rider. lastSeenAt is ISO-8601 UTC, server clock.
+// driver:connectivity to that ride's rider.
 const CONNECTIVITY = (stale: boolean) => `outbox AS (
   INSERT INTO outbox_events (topic, recipients, payload)
   SELECT '${DRIVER_CONNECTIVITY_EVENT}', ARRAY[l.rider_id], json_build_object(
     'rideId', l.ride_id, 'stale', ${stale},
-    'lastSeenAt', to_char(l.received_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'))::jsonb
+    'lastSeenAt', ${LAST_SEEN})::jsonb
   FROM l
 )`;
 
@@ -130,6 +140,21 @@ export class LocationRepository {
        SELECT 1`,
       [staleS],
     );
+  }
+
+  // stale needs both halves. The age, because after points resume the flag stays until the sweep clears it: stale:
+  // true with the new lastSeenAt, which the later stale: false repeats. The flag, because only a silence announced for
+  // this ride is sure to get a stale: false; one that ends before the sweep sees it sends nothing.
+  async connectivity(m: EntityManager, rideId: string, staleS: number): Promise<DriverConnectivity | null> {
+    const [row] = await m.query<DriverConnectivity[]>(
+      `SELECT r.id AS "rideId",
+              l.received_at < now() - make_interval(secs => $2) AND l.stale_ride_id IS NOT DISTINCT FROM r.id AS stale,
+              ${LAST_SEEN} AS "lastSeenAt"
+       FROM rides r JOIN driver_locations l ON l.driver_id = r.driver_id
+       WHERE r.id = $1 AND r.status IN ${ACTIVE}`,
+      [rideId, staleS],
+    );
+    return row ?? null;
   }
 
   // Available drivers with no sign of life for timeoutS: neither a point nor an availability move (going online
