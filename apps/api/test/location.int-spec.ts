@@ -9,10 +9,12 @@ import { LocationService } from '../src/location/location.service';
 import { RealtimeGateway } from '../src/realtime/realtime.gateway';
 import { type Actor, bootApp, signIn } from './support/actors';
 import { assign } from './support/offers';
+import { staffHelpers } from './support/staff';
 
 let app: INestApplication<App>;
 const http = () => request(app.getHttpServer());
 const db = () => app.get(DataSource);
+const { staffWithPerms } = staffHelpers(() => app);
 let url: string;
 const sockets: Socket[] = [];
 const connect = async (a: Actor) => {
@@ -25,7 +27,7 @@ const send = (socket: Socket, payload: unknown): Promise<unknown> =>
   socket.timeout(2000).emitWithAck('driver:location', payload);
 
 beforeAll(async () => {
-  app = await bootApp();
+  app = await bootApp({}, { ADMIN_ENABLED: true, STAFF_MFA_PROVIDER: 'dev' });
   await app.listen(0, '127.0.0.1'); // sockets need a real port
   url = await app.getUrl();
 });
@@ -255,6 +257,19 @@ describe('socket driver:location', () => {
 });
 
 describe('trip_points', () => {
+  // The ride's start on the DB clock: the created_at of its in_progress event
+  const startedAt = async (rideId: string): Promise<Date> =>
+    (
+      await db().query<{ t: Date }[]>(
+        `SELECT created_at AS t FROM ride_events WHERE ride_id = $1 AND status = 'in_progress'`,
+        [rideId],
+      )
+    )[0].t;
+  const shifted = (t: Date, ms: number) => new Date(t.getTime() + ms).toISOString();
+  const iso = (ms: number) => new Date(ms).toISOString();
+  const minutes = (n: number) => n * 60_000;
+  const recordedTimes = (rows: { recorded_at: Date }[]) => rows.map((r) => r.recorded_at.toISOString());
+
   it('keeps one point per 10 s bucket of an in_progress ride, the earliest in each', async () => {
     const d = await verifiedDriver();
     const rideId = await rideOf(d, 'arrive', 'start');
@@ -298,6 +313,141 @@ describe('trip_points', () => {
     const rideId = await rideOf(d, 'arrive', 'start');
     expect(await send(await connect(d), pt(11.56, 104.92, await at(-5)))).toEqual({ dropped: 0 });
     expect(await tripPoints(rideId)).toHaveLength(1);
+  });
+
+  it('files only the point from the trip when a batch also holds earlier positions', async () => {
+    const d = await verifiedDriver();
+    const rideId = await rideOf(d, 'arrive', 'start');
+    const start = await startedAt(rideId);
+    const earlier = [30, 20, 10].map((m) => pt(11.55, 104.92, shifted(start, -minutes(m))));
+    const during = pt(11.56, 104.93, shifted(start, 1000));
+    const res = await post(d, { points: [...earlier, during] });
+    expect(res.status).toBe(HttpStatus.OK);
+    expect(res.body).toEqual({ dropped: 0 });
+    const rows = await tripPoints(rideId);
+    expect(rows).toHaveLength(1);
+    expect(rows[0].recorded_at.toISOString()).toBe(during.recordedAt);
+    expect(rows[0].lat).toBeCloseTo(11.56, 6);
+  });
+
+  it('files nothing for a batch of only earlier positions, while driver_locations takes the newest', async () => {
+    const d = await verifiedDriver();
+    const rideId = await rideOf(d, 'arrive', 'start');
+    const start = await startedAt(rideId);
+    const earlier = [pt(11.55, 104.92, shifted(start, -minutes(30))), pt(11.56, 104.93, shifted(start, -minutes(10)))];
+    const res = await post(d, { points: earlier });
+    expect(res.status).toBe(HttpStatus.OK);
+    expect(res.body).toEqual({ dropped: 0 });
+    expect(await tripPoints(rideId)).toHaveLength(0);
+    const rows = await stored(d.id);
+    expect(rows).toHaveLength(1);
+    expect(rows[0].lat).toBeCloseTo(11.56, 6);
+    expect(rows[0].lng).toBeCloseTo(104.93, 6);
+    expect(rows[0].recorded_at.toISOString()).toBe(earlier[1].recordedAt);
+  });
+
+  it('acks an earlier socket point and stores it, filing nothing', async () => {
+    const d = await verifiedDriver();
+    const rideId = await rideOf(d, 'arrive', 'start');
+    const start = await startedAt(rideId);
+    const earlier = pt(11.56, 104.92, shifted(start, -minutes(10)));
+    expect(await send(await connect(d), earlier)).toEqual({ dropped: 0 });
+    expect(await tripPoints(rideId)).toHaveLength(0);
+    const rows = await stored(d.id);
+    expect(rows).toHaveLength(1);
+    expect(rows[0].lat).toBeCloseTo(11.56, 6);
+    expect(rows[0].recorded_at.toISOString()).toBe(earlier.recordedAt);
+  });
+
+  it('keeps exactly 5 minutes before the start and refuses one millisecond earlier', async () => {
+    for (const inOne of [false, true]) {
+      const d = await verifiedDriver();
+      const rideId = await rideOf(d, 'arrive', 'start');
+      // Whole 10 s bucket start, so the two points sit in adjacent buckets
+      await db().query(
+        `UPDATE ride_events SET created_at = date_bin('10 seconds', created_at, timestamptz '2000-01-01Z')
+         WHERE ride_id = $1 AND status = 'in_progress'`,
+        [rideId],
+      );
+      const start = await startedAt(rideId);
+      const kept = pt(11.56, 104.92, shifted(start, -minutes(5)));
+      const refused = pt(11.55, 104.91, shifted(start, -minutes(5) - 1));
+      for (const points of inOne ? [[kept, refused]] : [[kept], [refused]]) {
+        const res = await post(d, { points });
+        expect(res.status).toBe(HttpStatus.OK);
+        expect(res.body).toEqual({ dropped: 0 });
+      }
+      expect(recordedTimes(await tripPoints(rideId))).toEqual([kept.recordedAt]);
+    }
+  });
+
+  it('keeps trip points from a phone clock 4 minutes behind', async () => {
+    const d = await verifiedDriver();
+    const rideId = await rideOf(d, 'arrive', 'start');
+    const start = await startedAt(rideId);
+    const slow = [0, 10, 20].map((s) => pt(11.55 + s / 1000, 104.92, shifted(start, -minutes(4) + s * 1000)));
+    const res = await post(d, { points: slow });
+    expect(res.status).toBe(HttpStatus.OK);
+    expect(res.body).toEqual({ dropped: 0 });
+    expect(recordedTimes(await tripPoints(rideId))).toEqual(slow.map((p) => p.recordedAt));
+  });
+
+  it('bounds by the in_progress event even when earlier ride events are moved back', async () => {
+    const d = await verifiedDriver();
+    const rideId = await rideOf(d, 'arrive', 'start');
+    await db().query(
+      `UPDATE ride_events SET created_at = created_at - interval '1 hour'
+       WHERE ride_id = $1 AND status IN ('searching', 'driver_assigned', 'driver_arrived')`,
+      [rideId],
+    );
+    const start = await startedAt(rideId);
+    const res = await post(d, { points: [pt(11.56, 104.92, shifted(start, -minutes(30)))] });
+    expect(res.status).toBe(HttpStatus.OK);
+    expect(res.body).toEqual({ dropped: 0 });
+    expect(await tripPoints(rideId)).toHaveLength(0);
+  });
+
+  it('files nothing under the next ride for points of a completed ride older than its bound', async () => {
+    const d = await verifiedDriver();
+    const rideA = await rideOf(d, 'arrive', 'start');
+    // Move A's events an hour back, so A's points are older than B's bound
+    await db().query(`UPDATE ride_events SET created_at = created_at - interval '1 hour' WHERE ride_id = $1`, [rideA]);
+    const aStart = new Date(await at(-59 * 60));
+    const aPoints = [pt(11.55, 104.92, aStart.toISOString()), pt(11.56, 104.93, shifted(aStart, 10_000))];
+    await post(d, { points: aPoints }).expect(200);
+    const keptA = await tripPoints(rideA);
+    expect(recordedTimes(keptA)).toEqual(aPoints.map((p) => p.recordedAt));
+    await step(d, rideA, 'complete');
+
+    const rideB = await rideOf(d, 'arrive', 'start');
+    const res = await post(d, { points: aPoints });
+    expect(res.status).toBe(HttpStatus.OK);
+    expect(res.body).toEqual({ dropped: 0 });
+    expect(await tripPoints(rideB)).toHaveLength(0);
+    expect(await tripPoints(rideA)).toEqual(keptA);
+  });
+
+  it('shows staff only the trip point after a flood of earlier positions', async () => {
+    const d = await verifiedDriver();
+    const rideId = await rideOf(d, 'arrive', 'start');
+    const start = await startedAt(rideId);
+    const newestOld = start.getTime() - minutes(6);
+    const earlier = Array.from({ length: 2001 }, (_, i) =>
+      pt(11.5, 104.9, iso(newestOld - (2000 - i) * 10_000)),
+    );
+    for (let i = 0; i < earlier.length; i += 100) {
+      const res = await post(d, { points: earlier.slice(i, i + 100) });
+      expect(res.status).toBe(HttpStatus.OK);
+      expect(res.body).toEqual({ dropped: 0 });
+    }
+    const real = pt(11.57, 104.94, shifted(start, 1000));
+    expect((await post(d, { points: [real] })).body).toEqual({ dropped: 0 });
+
+    const staff = await staffWithPerms('rides.view', 'rides.trip_points.view');
+    const res = await http().get(`/admin/rides/${rideId}/trip-points`).set('cookie', staff.cookie).expect(HttpStatus.OK);
+    const body = res.body as { points: LocationPoint[]; truncated: boolean };
+    expect(body.points).toEqual([real]);
+    expect(body.truncated).toBe(false);
   });
 });
 
