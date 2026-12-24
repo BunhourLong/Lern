@@ -107,7 +107,12 @@ describe('POST /drivers/me/verification', () => {
       for (const status of ['expired', 'rejected', 'expired', 'rejected', 'expired']) await seed(d, status, { age: '1 hour' });
       const res = await start(d);
       expect(res.status).toBe(HttpStatus.TOO_MANY_REQUESTS);
-      expect(res.body).toEqual({ statusCode: HttpStatus.TOO_MANY_REQUESTS, code: 'VERIFICATION_ATTEMPT_LIMIT', message: expect.any(String) as string });
+      expect(res.body).toEqual({
+        statusCode: HttpStatus.TOO_MANY_REQUESTS,
+        code: 'VERIFICATION_ATTEMPT_LIMIT',
+        message: expect.any(String) as string,
+        retryAt: expect.any(String) as string,
+      });
       expect(await rows(d)).toHaveLength(5);
     });
 
@@ -246,10 +251,10 @@ describe('GET /drivers/me/verification', () => {
       status: 'rejected',
       livenessPrompt: { gesture: 'nod', digits: '0429' },
       expiresAt: expect.stringMatching(/Z$/) as string,
-      decisionReason: 'Face does not match',
+      decisionReason: null, // a staff note, never the driver's
       createdAt: expect.stringMatching(/Z$/) as string,
     });
-    expect(JSON.stringify(res.body)).not.toMatch(/LICENCE-123|score|Reviewer|decidedBy|decisionSummary|licenceQrText/);
+    expect(JSON.stringify(res.body)).not.toMatch(/Face does not match|LICENCE-123|score|Reviewer|decidedBy|decisionSummary|licenceQrText/);
     expect(JSON.stringify(res.body)).not.toContain(staffId);
   });
 

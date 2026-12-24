@@ -2,6 +2,7 @@ import {
   DRIVER_CONNECTIVITY_EVENT,
   DRIVER_LOCATION_EVENT,
   DRIVER_POSITION_EVENT,
+  DRIVER_UPDATED_EVENT,
   OFFER_UPDATED_EVENT,
   RIDE_UPDATED_EVENT,
 } from '@lern/contracts';
@@ -71,6 +72,7 @@ const handlers = (): jest.Mocked<SocketHandlers> => ({
   onOffer: jest.fn(),
   onPosition: jest.fn(),
   onConnectivity: jest.fn(),
+  onDriverUpdated: jest.fn(),
   onConnect: jest.fn(),
   onDisconnect: jest.fn(),
   onRejected: jest.fn(),
@@ -117,6 +119,9 @@ it('hands every server event to its handler only after the contract accepts it',
     lastSeenAt: point.recordedAt,
   });
   f.fire(OFFER_UPDATED_EVENT, { id: rideId });
+  f.fire(DRIVER_UPDATED_EVENT, {});
+  f.fire(DRIVER_UPDATED_EVENT, { verification: 'verified' });
+  expect(h.onDriverUpdated).toHaveBeenCalledTimes(1);
   expect(h.onConnect).toHaveBeenCalledTimes(1);
   expect(h.onRide).toHaveBeenCalledWith(ride);
   expect(h.onPosition).toHaveBeenCalledWith({ ...point, rideId });
@@ -129,6 +134,7 @@ it('hands every server event to its handler only after the contract accepts it',
   expect(h.onRejected.mock.calls.map(([event]) => event)).toEqual([
     RIDE_UPDATED_EVENT,
     OFFER_UPDATED_EVENT,
+    DRIVER_UPDATED_EVENT,
   ]);
 });
 

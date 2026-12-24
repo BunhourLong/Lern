@@ -157,6 +157,7 @@ describe('GET detail', () => {
       licenceQrText: QR,
       expiresAt: expect.any(String) as string,
       decisionReason: null,
+      refusalReason: null,
       decidedBy: null,
       decidedAt: null,
       createdAt: expect.any(String) as string,
@@ -247,7 +248,7 @@ describe('refuse', () => {
     expect(await audit(id)).toEqual([]);
   });
 
-  it('rejects the attempt with a reason the driver sees, keeps the driver pending so they can start again', async () => {
+  it('rejects the attempt with a staff-only note, keeps the driver pending so they can start again', async () => {
     const d = await driver();
     const events = await listen(d);
     const id = await seed(d.id, 'submitted');
@@ -272,13 +273,13 @@ describe('refuse', () => {
         targetId: id,
         reason: 'Licence photo is blurred',
         before: { status: 'submitted', driverVerification: 'pending' },
-        after: { status: 'rejected', driverVerification: 'pending' },
+        after: { status: 'rejected', driverVerification: 'pending', refusalReason: 'other' },
       },
     ]);
     expect((await http().get('/drivers/me/verification').set(d.auth)).body).toMatchObject({
       id,
       status: 'rejected',
-      decisionReason: 'Licence photo is blurred',
+      decisionReason: null,
     });
     const again = await http().post('/drivers/me/verification').set(d.auth).set('Idempotency-Key', randomUUID()).send({});
     expect(again.status).toBe(HttpStatus.CREATED);
@@ -355,6 +356,24 @@ describe('authority', () => {
     expect(await attempt(id)).toMatchObject({ status: 'submitted', decided: false });
     expect(await verification(d)).toBe('pending');
     expect(await audit(id)).toEqual([]);
+  });
+
+  it('hides the staff-only note on their own attempt from staff, super admin included', async () => {
+    const d = await bareDriver();
+    const id = await seed(d, 'submitted');
+    const note = 'internal: licence looks edited';
+    const other = await verifier();
+    expect((await refuse(other, id, { reason: note })).status).toBe(HttpStatus.OK);
+    for (const who of [await verifier(), await superAdmin()]) {
+      await sql('UPDATE staff_users SET linked_user_id = $2 WHERE id = $1', [who.id, d]);
+      const res = await get(`${ROUTE}/${id}`, who);
+      expect(res.status).toBe(HttpStatus.FORBIDDEN);
+      expect(JSON.stringify(res.body)).not.toContain(note);
+      expect((await get(`${ROUTE}/${randomUUID()}`, who)).status).toBe(HttpStatus.NOT_FOUND);
+      await sql('UPDATE staff_users SET linked_user_id = NULL WHERE id = $1', [who.id]);
+    }
+    const res = await get(`${ROUTE}/${id}`, other);
+    expect([res.status, (res.body as AdminDriverVerificationDetail).decisionReason]).toEqual([HttpStatus.OK, note]);
   });
 
   it('is 403 without drivers.verify and 404 for an unknown attempt', async () => {

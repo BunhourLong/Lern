@@ -1,11 +1,10 @@
-import { phoneSchema } from '@lern/contracts';
+import { normalizePhone, phoneSchema } from '@lern/contracts';
 import { useRef, useState } from 'react';
 import { useCountdown } from '../../hooks/use-countdown';
 import { useT } from '../../i18n';
 import type { StringKey } from '../../i18n';
 import { otpRequestError, otpRetryAt } from '../../services/otp-error';
 import LoginScreen from './LoginScreen';
-import { normalizePhone } from './normalize-phone';
 
 type Props = {
   requestOtp(phone: string): Promise<void>;

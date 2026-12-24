@@ -39,6 +39,10 @@
 		<key>NSAllowsLocalNetworking</key>
 		<true/>
 	</dict>
+	<key>NSCameraUsageDescription</key>
+	<string>To check that you are the driver, the app takes photos of your ID card and driving licence and records a short selfie video.</string>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>The short selfie video records your voice as you read four digits aloud, so staff can check it was made just now.</string>
 	<key>NSLocationWhenInUseUsageDescription</key>
 	<string>While you are online as a driver, your position is shared with the rider you are picking up and used to offer you nearby rides.</string>
 	<key>NSLocationAlwaysAndWhenInUseUsageDescription</key>

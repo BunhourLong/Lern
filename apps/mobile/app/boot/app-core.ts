@@ -6,6 +6,7 @@ import {
   getLocationPermission,
   type Permission,
 } from '../services/location.service';
+import { expoCaptureFiles } from '../services/capture-files.service';
 import { firebasePush } from '../services/firebase-push.service';
 import { expoPinHasher } from '../services/pin-hasher.service';
 import { keychainSecret, mmkvStore } from '../services/storage.service';
@@ -36,6 +37,7 @@ export const core = createCore({
       globalThis as unknown as { performance: { now(): number } }
     ).performance.now(),
   push: firebasePush(),
+  captures: expoCaptureFiles(),
   // shortcut: must match versionName (android/app/build.gradle) and MARKETING_VERSION (Lern.xcodeproj); read it with expo-application once there is a release pipeline
   appVersion: '1.0',
 });

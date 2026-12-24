@@ -4,6 +4,10 @@ import { strings } from '../strings/strings';
 
 export const navEntries: { to: string; label: string; permission?: PermissionRequirement }[] = [
   { to: '/', label: strings.nav.home },
+  { to: '/driver-verifications', label: strings.driverVerifications.title, permission: 'drivers.verify' },
+  { to: '/drivers', label: strings.drivers.title, permission: 'drivers.view' },
+  { to: '/users', label: strings.users.title, permission: 'users.view' },
+  { to: '/rides', label: strings.rides.title, permission: 'rides.view' },
   { to: '/staff', label: strings.nav.staff, permission: 'staff.view' },
   { to: '/invites', label: strings.invites.title, permission: ['staff.invite', 'staff.view'] },
   { to: '/roles', label: strings.roles.list, permission: rolesReadPermissions },

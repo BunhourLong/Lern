@@ -10,6 +10,12 @@
     <!-- expo-task-manager hands locations to JS through a persisted JobScheduler job, which Android refuses (and
          the app crashes) without this; Expo's config plugin adds it in prebuild projects, a bare app must -->
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+    <!-- The identity selfie has sound; CAMERA comes from expo-camera's manifest -->
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <!-- Those two permissions would otherwise hide the app from riders' devices without a camera or microphone -->
+    <uses-feature android:name="android.hardware.camera" android:required="false" />
+    <uses-feature android:name="android.hardware.camera.autofocus" android:required="false" />
+    <uses-feature android:name="android.hardware.microphone" android:required="false" />
 
     <application
       android:name=".MainApplication"

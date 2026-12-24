@@ -1,10 +1,11 @@
 import { Body, Controller, type INestApplication, Module, Post, Res } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
-import { LoggerModule } from 'nestjs-pino';
+import { Logger, LoggerModule } from 'nestjs-pino';
 import type { ServerResponse } from 'node:http';
 import { Writable } from 'node:stream';
 import request from 'supertest';
 import type { App } from 'supertest/types';
+import { QueryFailedError } from 'typeorm';
 import { httpLoggerOptions } from './http-logger';
 
 @Controller()
@@ -13,6 +14,13 @@ class EchoController {
   echo(@Body() body: unknown, @Res({ passthrough: true }) res: ServerResponse): unknown {
     res.setHeader('set-cookie', 'session=cookie-s3cret-out');
     return body;
+  }
+
+  @Post('fail')
+  fail(): never {
+    // As node-postgres reports a refused row: the values are in detail too
+    const driverError = Object.assign(new Error('violates check constraint'), { code: '23514', detail: 'Failing row contains (detail-s3cret).' });
+    throw new QueryFailedError('INSERT INTO t VALUES ($1)', ['param-s3cret'], driverError);
   }
 }
 
@@ -27,7 +35,9 @@ beforeAll(async () => {
   })
   class TestModule {}
   const moduleRef = await Test.createTestingModule({ imports: [TestModule] }).compile();
-  app = await moduleRef.createNestApplication<INestApplication<App>>().init();
+  app = moduleRef.createNestApplication<INestApplication<App>>();
+  app.useLogger(app.get(Logger));
+  await app.init();
 });
 
 afterAll(() => app.close());
@@ -58,5 +68,15 @@ it('logs the path but never a query string or the Referer', async () => {
   expect(logs).toContain('request completed');
   expect(logs).toContain('"url":"/echo"');
   expect(logs).toContain('[Redacted]');
+  expect(logs).not.toMatch(/s3cret/);
+});
+
+// A staff note, a phone number or a token is a query parameter somewhere
+it('logs a failed query but never the values it was given', async () => {
+  logs = '';
+  await request(app.getHttpServer()).post('/fail').send({}).expect(500);
+
+  expect(logs).toContain('INSERT INTO t VALUES ($1)');
+  expect(logs).toContain('23514');
   expect(logs).not.toMatch(/s3cret/);
 });

@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { verificationRefusalReasonSchema } from './driver-verification.schema';
 import { moneySchema } from './money.schema';
 
 // Remork = motorbike-pulled carriage; bajaj = auto-rickshaw
@@ -32,9 +33,30 @@ export const driverAvailabilityActionSchema = z.enum([
 ]);
 export type DriverAvailabilityAction = z.infer<typeof driverAvailabilityActionSchema>;
 
+// Why the driver can't work and what to do about it. reason: a staff refusal code, or one the server derives.
+export const driverGuidanceReasonSchema = z.enum([
+  ...verificationRefusalReasonSchema.options,
+  'capture_expired',
+  'account_suspended',
+  'account_banned',
+]);
+export type DriverGuidanceReason = z.infer<typeof driverGuidanceReasonSchema>;
+export const driverNextStepSchema = z.enum(['start_check', 'capture', 'wait_for_review', 'retry_later', 'contact_support', 'none']);
+export type DriverNextStep = z.infer<typeof driverNextStepSchema>;
+
+// retryAt is set for retry_later only. An installed app must survive values a later API adds, hence the fallbacks.
+export const driverGuidanceSchema = z.object({
+  reason: driverGuidanceReasonSchema.nullable().catch('other'),
+  nextStep: driverNextStepSchema.catch('contact_support'),
+  retryAt: z.iso.datetime().nullable(),
+});
+export type DriverGuidance = z.infer<typeof driverGuidanceSchema>;
+
 export const driverProfileSchema = applyDriverSchema.extend({
   verification: driverVerificationSchema,
   availability: driverAvailabilitySchema,
+  // Optional: an older API sends none
+  guidance: driverGuidanceSchema.optional(),
 });
 export type DriverProfile = z.infer<typeof driverProfileSchema>;
 

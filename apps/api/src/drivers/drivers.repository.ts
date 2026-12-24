@@ -1,6 +1,9 @@
 import {
+  type AdminDriverBalance,
+  type AdminDriverDetail,
   type AdminDriverState,
   type AdminDriverVerificationDetail,
+  type AdminDriverVerificationHistoryPage,
   type AdminDriverVerificationItem,
   type ApplyDriver,
   type DriverAvailability,
@@ -13,11 +16,13 @@ import {
   type EarningsQuery,
   type KycProviderName,
   type LivenessPrompt,
+  type VerificationRefusalReason,
   driverTransition,
 } from '@lern/contracts';
 import { Injectable } from '@nestjs/common';
 import { DataSource, type EntityManager } from 'typeorm';
 import type { KeysetCursor } from '../shared/pagination/cursor';
+import type { GuidanceInput } from './domain/driver-guidance';
 
 const PROFILE = 'vehicle_type AS "vehicleType", plate, verification, availability';
 // What the driver owes in KHR (negative = owes). KHR only: cents never add to riel.
@@ -41,38 +46,59 @@ const EARNINGS = `
   GROUP BY 1 ORDER BY 1`;
 
 const iso = (col: string) => `to_char(${col} AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')`;
-// What the driver sees of an attempt: never decided_by, decision_summary or licence_qr_text. A capture past its window
-// reads expired before anything writes it.
-const ATTEMPT = `id, provider,
-  CASE WHEN status = 'pending_capture' AND expires_at <= now() THEN 'expired' ELSE status END AS status,
-  liveness_prompt AS "livenessPrompt", ${iso('expires_at')} AS "expiresAt", decision_reason AS "decisionReason",
+// A capture past its window reads expired before anything writes it
+const LAZY_STATUS = `CASE WHEN status = 'pending_capture' AND expires_at <= now() THEN 'expired' ELSE status END`;
+// What the driver sees of an attempt: never decided_by, decision_summary or licence_qr_text, and never the staff note
+// (decisionReason is always null; released apps expect the key)
+const ATTEMPT = `id, provider, ${LAZY_STATUS} AS status,
+  liveness_prompt AS "livenessPrompt", ${iso('expires_at')} AS "expiresAt", NULL::text AS "decisionReason",
   ${iso('created_at')} AS "createdAt"`;
+
+// When a capped driver ($1, $2 attempts per 24 hours) may start again: 24 hours after their $2th latest attempt, rounded
+// up 1 ms so a retry at that instant is never early. NULL = free to start now. The one rule behind the 429 and retryAt.
+const RETRY_AT = `(SELECT ${iso("(created_at + interval '24 hours 1 millisecond')")}
+  FROM (SELECT created_at FROM driver_verifications WHERE driver_id = $1 ORDER BY created_at DESC OFFSET $2::int - 1 LIMIT 1) capping
+  WHERE created_at > now() - interval '24 hours')`;
 
 // What staff review sees of an attempt (v) and its driver (d): the licence text and who decided too, never a phone
 const ADMIN_ITEM = `v.id, v.driver_id AS "driverId", v.provider, ${iso('v.created_at')} AS "createdAt"`;
 const ADMIN_DETAIL = `${ADMIN_ITEM},
   CASE WHEN v.status = 'pending_capture' AND v.expires_at <= now() THEN 'expired' ELSE v.status END AS status,
   v.liveness_prompt AS "livenessPrompt", v.licence_qr_text AS "licenceQrText", ${iso('v.expires_at')} AS "expiresAt",
-  v.decision_reason AS "decisionReason", v.decided_by AS "decidedBy", ${iso('v.decided_at')} AS "decidedAt",
+  v.decision_reason AS "decisionReason", v.refusal_reason AS "refusalReason", v.decided_by AS "decidedBy", ${iso('v.decided_at')} AS "decidedAt",
   json_build_object('userId', d.user_id, 'verification', d.verification) AS driver`;
 
 @Injectable()
 export class DriversRepository {
   constructor(private readonly db: DataSource) {}
 
-  // undefined when the user already has a profile (primary key), so parallel applications create one row
-  async insert(tx: EntityManager, userId: string, input: ApplyDriver): Promise<DriverProfile | undefined> {
-    const [row] = await tx.query<DriverProfile[]>(
+  // false when the user already has a profile (primary key), so parallel applications create one row
+  async insert(tx: EntityManager, userId: string, input: ApplyDriver): Promise<boolean> {
+    const rows = await tx.query<unknown[]>(
       `INSERT INTO drivers (user_id, vehicle_type, plate) VALUES ($1, $2, $3)
        ON CONFLICT (user_id) DO NOTHING
-       RETURNING ${PROFILE}`,
+       RETURNING user_id`,
       [userId, input.vehicleType, input.plate],
     );
-    return row;
+    return rows.length === 1;
   }
 
-  async find(userId: string): Promise<DriverProfile | undefined> {
-    const [row] = await this.db.query<DriverProfile[]>(`SELECT ${PROFILE} FROM drivers WHERE user_id = $1`, [userId]);
+  // The profile and what its guidance is made of, in one statement: one snapshot, no lock
+  async find(
+    userId: string,
+    attemptLimit: number,
+    m: EntityManager = this.db.manager,
+  ): Promise<(Omit<DriverProfile, 'guidance'> & Pick<GuidanceInput, 'attempt' | 'retryAt'>) | undefined> {
+    const [row] = await m.query<(Omit<DriverProfile, 'guidance'> & Pick<GuidanceInput, 'attempt' | 'retryAt'>)[]>(
+      `SELECT ${PROFILE}, latest.attempt, ${RETRY_AT} AS "retryAt"
+       FROM drivers d
+       LEFT JOIN LATERAL (
+         SELECT json_build_object('status', ${LAZY_STATUS}, 'refusalReason', refusal_reason) AS attempt
+         FROM driver_verifications WHERE driver_id = d.user_id ORDER BY created_at DESC, id DESC LIMIT 1
+       ) latest ON true
+       WHERE d.user_id = $1`,
+      [userId, attemptLimit],
+    );
     return row;
   }
 
@@ -115,6 +141,40 @@ export class DriversRepository {
     return this.db.query(EARNINGS, [driverId, q.by, q.from, q.to]);
   }
 
+  // Staff views of one driver: never the phone, the staff note, the licence text, the liveness prompt or who decided
+  async adminDetail(userId: string): Promise<AdminDriverDetail | undefined> {
+    const [row] = await this.db.query<AdminDriverDetail[]>(
+      `SELECT user_id AS "userId", ${PROFILE}, ${iso('created_at')} AS "appliedAt" FROM drivers WHERE user_id = $1`,
+      [userId],
+    );
+    return row;
+  }
+
+  verificationHistory(
+    driverId: string,
+    after: KeysetCursor | null,
+    limit: number,
+  ): Promise<(AdminDriverVerificationHistoryPage['items'][number] & { cursorAt: string })[]> {
+    return this.db.query(
+      `SELECT id, provider, ${LAZY_STATUS} AS status, refusal_reason AS "refusalReason", ${iso('created_at')} AS "createdAt",
+         ${iso('decided_at')} AS "decidedAt", to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS "cursorAt"
+       FROM driver_verifications
+       WHERE driver_id = $1 AND ($2::timestamptz IS NULL OR (created_at, id) < ($2::timestamptz, $3::uuid))
+       ORDER BY created_at DESC, id DESC
+       LIMIT $4`,
+      [driverId, after?.at ?? null, after?.id ?? null, limit],
+    );
+  }
+
+  // json_build_object puts the numeric sum on the wire as a number
+  async balance(driverId: string): Promise<AdminDriverBalance> {
+    const [{ balance }] = await this.db.query<{ balance: AdminDriverBalance }[]>(
+      `SELECT json_build_object('balanceMinor', ${KHR_BALANCE}, 'currency', 'KHR') AS balance`,
+      [driverId],
+    );
+    return balance;
+  }
+
   // Lock order for verification writes: this drivers row first, then driver_verifications
   async lockVerification(tx: EntityManager, userId: string): Promise<DriverVerification | undefined> {
     return (await this.lockState(tx, userId))?.verification;
@@ -134,6 +194,26 @@ export class DriversRepository {
     return moved === 1;
   }
 
+  // Called with the drivers row already locked (lockVerification). undefined = not the caller's open attempt. The deadline
+  // is the database clock at this statement: now() is frozen at the transaction start, before the lock wait.
+  async submit(tx: EntityManager, id: string, driverId: string, licenceQrText: string | null): Promise<DriverVerificationAttempt | undefined> {
+    const [rows] = await tx.query<[DriverVerificationAttempt[], number]>(
+      `UPDATE driver_verifications SET status = 'submitted', licence_qr_text = $3, updated_at = now()
+       WHERE id = $1 AND driver_id = $2 AND status = 'pending_capture' AND expires_at > clock_timestamp()
+       RETURNING ${ATTEMPT}`,
+      [id, driverId, licenceQrText],
+    );
+    return rows[0];
+  }
+
+  async attempt(m: EntityManager, id: string, driverId: string): Promise<DriverVerificationAttempt | undefined> {
+    const [row] = await m.query<DriverVerificationAttempt[]>(
+      `SELECT ${ATTEMPT} FROM driver_verifications WHERE id = $1 AND driver_id = $2`,
+      [id, driverId],
+    );
+    return row;
+  }
+
   // Lazy expiry; a submitted attempt waits for its decision and never expires
   async expireCaptures(tx: EntityManager, driverId: string): Promise<void> {
     await tx.query(
@@ -151,12 +231,9 @@ export class DriversRepository {
     return row;
   }
 
-  async attemptsInLastDay(tx: EntityManager, driverId: string): Promise<number> {
-    const [{ n }] = await tx.query<{ n: number }[]>(
-      `SELECT count(*)::int AS n FROM driver_verifications WHERE driver_id = $1 AND created_at > now() - interval '24 hours'`,
-      [driverId],
-    );
-    return n;
+  async retryAt(tx: EntityManager, driverId: string, attemptLimit: number): Promise<string | null> {
+    const [{ retryAt }] = await tx.query<{ retryAt: string | null }[]>(`SELECT ${RETRY_AT} AS "retryAt"`, [driverId, attemptLimit]);
+    return retryAt;
   }
 
   async insertAttempt(
@@ -225,11 +302,20 @@ export class DriversRepository {
   }
 
   // Called with the drivers row already locked (lockVerification). false = the attempt isn't waiting for a decision.
-  async decide(tx: EntityManager, id: string, driverId: string, status: 'approved' | 'rejected', staffUserId: string, reason: string | null): Promise<boolean> {
+  async decide(
+    tx: EntityManager,
+    id: string,
+    driverId: string,
+    status: 'approved' | 'rejected',
+    staffUserId: string,
+    note: string | null,
+    refusalReason: VerificationRefusalReason | null,
+  ): Promise<boolean> {
     const [, decided] = await tx.query<[unknown, number]>(
-      `UPDATE driver_verifications SET status = $3, decided_by = $4, decided_at = now(), decision_reason = $5, updated_at = now()
+      `UPDATE driver_verifications SET status = $3, decided_by = $4, decided_at = now(), decision_reason = $5, refusal_reason = $6,
+              updated_at = now()
        WHERE id = $1 AND driver_id = $2 AND status = 'submitted'`,
-      [id, driverId, status, staffUserId, reason],
+      [id, driverId, status, staffUserId, note, refusalReason],
     );
     return decided === 1;
   }

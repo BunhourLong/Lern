@@ -2,6 +2,9 @@ import type { Me, Role } from '@lern/contracts';
 import { Injectable } from '@nestjs/common';
 import { DataSource, type EntityManager } from 'typeorm';
 
+// What staff see of a user, before masking
+export type StaffUserView = { userId: string; phone: string; roles: Role[]; createdAt: Date };
+
 @Injectable()
 export class UsersRepository {
   constructor(private readonly db: DataSource) {}
@@ -39,6 +42,18 @@ export class UsersRepository {
       [userId],
     );
     return rows.map((r) => r.role);
+  }
+
+  async findForStaff(by: { id: string } | { phone: string }, m: EntityManager = this.db.manager): Promise<StaffUserView | undefined> {
+    const [row] = await m.query<StaffUserView[]>(
+      `SELECT u.id AS "userId", u.phone, u.created_at AS "createdAt",
+              coalesce(array_agg(r.role ORDER BY r.role) FILTER (WHERE r.role IS NOT NULL), '{}') AS roles
+       FROM users u LEFT JOIN user_roles r ON r.user_id = u.id
+       WHERE ${'id' in by ? 'u.id' : 'u.phone'} = $1
+       GROUP BY u.id`,
+      ['id' in by ? by.id : by.phone],
+    );
+    return row;
   }
 
   async findMe(userId: string): Promise<Me | undefined> {

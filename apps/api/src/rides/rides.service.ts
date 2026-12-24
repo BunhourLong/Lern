@@ -1,5 +1,15 @@
 import {
   type ActiveRides,
+  type AdminDriverRatingsPage,
+  type AdminDriverRidesPage,
+  type AdminDriverVerificationListQuery,
+  type AdminRideDetail,
+  type AdminRideDispute,
+  type AdminRideDisputeListQuery,
+  type AdminRideDisputesPage,
+  type AdminRideFlag,
+  type AdminRideFlagListQuery,
+  type AdminRideFlagsPage,
   type CancelReason,
   DRIVER_RESTRICTED_REASON,
   type CreateRating,
@@ -24,9 +34,9 @@ import { OutboxService } from '../outbox/outbox.service';
 import { PricingService } from '../pricing/pricing.service';
 import { DriversService } from '../drivers/drivers.service';
 import { runIdempotentTx } from '../shared/idempotency/idempotency.interceptor';
-import { decodeKeysetCursor, encodeKeysetCursor, uuidCursorIdSchema } from '../shared/pagination/cursor';
+import { bigintCursorIdSchema, decodeKeysetCursor, encodeKeysetCursor, uuidCursorIdSchema } from '../shared/pagination/cursor';
 import { MatchingQueue } from '../shared/queue/matching-queue';
-import { type MatchableRide, RidesRepository } from './rides.repository';
+import { type MatchableRide, RidesRepository, type RideSide } from './rides.repository';
 
 const CONFLICTS: Record<string, string> = {
   rides_quote_id_key: 'Quote already booked',
@@ -198,14 +208,116 @@ export class RidesService {
 
   // Finished rides only (active ones come from active()). The query's WHERE decides ownership; the DTO drops any
   // owner parameter in the URL before it gets here.
-  async history(userId: string, query: RideHistoryQuery): Promise<RideHistoryPage> {
+  async history(userId: string, query: RideHistoryQuery, maxAgeDays: number | null = null): Promise<RideHistoryPage> {
     const after = query.cursor === undefined ? null : decodeKeysetCursor(query.cursor, uuidCursorIdSchema);
     // One row past the page says whether there is a next page
-    const rows = await this.rides.history(userId, query.as, after, query.limit + 1);
+    const rows = await this.rides.history(userId, query.as, after, query.limit + 1, maxAgeDays);
     const items = rows.slice(0, query.limit);
     const last = items.at(-1);
     // cursorAt isn't in the item schema: the serializer strips it, as it strips driverId from a ride
     return { items, nextCursor: rows.length > query.limit && last ? encodeKeysetCursor({ at: last.cursorAt, id: last.id }) : null };
+  }
+
+  // Staff view of one side's rides (admin, which checks the permission and passes its window). The current ride is read
+  // first, then the finished page, one after the other: a ride ending in between shows twice, never not at all.
+  async staffRides(userId: string, side: RideSide, query: AdminDriverVerificationListQuery, maxAgeDays: number | null): Promise<AdminDriverRidesPage> {
+    const [current] = await this.rides.history(userId, side, null, 1, maxAgeDays, 'active');
+    return { current: current ?? null, ...(await this.history(userId, { ...query, as: side }, maxAgeDays)) };
+  }
+
+  // Staff view of the ratings a person got on one side
+  async staffRatings(userId: string, side: RideSide, query: AdminDriverVerificationListQuery): Promise<AdminDriverRatingsPage> {
+    const after = query.cursor === undefined ? null : decodeKeysetCursor(query.cursor, uuidCursorIdSchema);
+    const [summary, rows] = await Promise.all([
+      this.rides.ratingSummary(userId, side),
+      this.rides.ratings(userId, side, after, query.limit + 1),
+    ]);
+    const items = rows.slice(0, query.limit);
+    const last = items.at(-1);
+    // rideId and cursorAt aren't in the item schema: the serializer strips them
+    return { ...summary, items, nextCursor: rows.length > query.limit && last ? encodeKeysetCursor({ at: last.cursorAt, id: last.rideId }) : null };
+  }
+
+  // One ride as staff may read it. Unknown, outside the window and the caller's own all answer the same 404.
+  async staffDetail(rideId: string, ownUserId: string | null, maxAgeDays: number | null): Promise<AdminRideDetail> {
+    const ride = await this.rides.staffDetail(rideId, ownUserId, maxAgeDays);
+    if (!ride) throw new NotFoundException('Ride not found');
+    return ride;
+  }
+
+  async staffPlaces(rideId: string, ownUserId: string | null, maxAgeDays: number | null): Promise<Pick<Ride, 'pickup' | 'dropoff'>> {
+    const places = await this.rides.staffPlaces(rideId, ownUserId, maxAgeDays);
+    if (!places) throw new NotFoundException('Ride not found');
+    return places;
+  }
+
+  // Stuck-trip flags as staff may read them; the same window and own-ride rule as staffDetail
+  async staffFlags(query: AdminRideFlagListQuery, ownUserId: string | null, maxAgeDays: number | null): Promise<AdminRideFlagsPage> {
+    const after = query.cursor === undefined ? null : decodeKeysetCursor(query.cursor, bigintCursorIdSchema);
+    const rows = await this.rides.staffFlags(query, ownUserId, maxAgeDays, after, query.limit + 1);
+    const items = rows.slice(0, query.limit);
+    const last = items.at(-1);
+    // cursorAt isn't in the item schema: the serializer strips it
+    return { items, nextCursor: rows.length > query.limit && last ? encodeKeysetCursor({ at: last.cursorAt, id: last.id }) : null };
+  }
+
+  async staffFlag(flagId: string, ownUserId: string | null, maxAgeDays: number | null, tx?: EntityManager): Promise<AdminRideFlag> {
+    const flag = await this.rides.staffFlag(flagId, ownUserId, maxAgeDays, tx);
+    if (!flag) throw new NotFoundException('Flag not found');
+    return flag;
+  }
+
+  // False: nothing changed (already resolved, or not the caller's to see); staffFlag says which
+  resolveStaffFlag(
+    tx: EntityManager,
+    flagId: string,
+    staffId: string,
+    reason: string,
+    ownUserId: string | null,
+    maxAgeDays: number | null,
+  ): Promise<boolean> {
+    return this.rides.resolveStaffRecord(tx, 'ride_flags', flagId, staffId, reason, ownUserId, maxAgeDays);
+  }
+
+  // Disputes as staff may read them; the same rule again
+  async staffDisputes(query: AdminRideDisputeListQuery, ownUserId: string | null, maxAgeDays: number | null): Promise<AdminRideDisputesPage> {
+    const after = query.cursor === undefined ? null : decodeKeysetCursor(query.cursor, uuidCursorIdSchema);
+    const rows = await this.rides.staffDisputes(query, ownUserId, maxAgeDays, after, query.limit + 1);
+    const items = rows.slice(0, query.limit);
+    const last = items.at(-1);
+    // cursorAt isn't in the item schema: the serializer strips it
+    return { items, nextCursor: rows.length > query.limit && last ? encodeKeysetCursor({ at: last.cursorAt, id: last.id }) : null };
+  }
+
+  async staffDispute(disputeId: string, ownUserId: string | null, maxAgeDays: number | null, tx?: EntityManager): Promise<AdminRideDispute> {
+    const dispute = await this.rides.staffDispute(disputeId, ownUserId, maxAgeDays, tx);
+    if (!dispute) throw new NotFoundException('Dispute not found');
+    return dispute;
+  }
+
+  async openStaffDispute(
+    tx: EntityManager,
+    rideId: string,
+    staffId: string,
+    description: string,
+    ownUserId: string | null,
+    maxAgeDays: number | null,
+  ): Promise<string> {
+    const id = await this.rides.openStaffDispute(tx, rideId, staffId, description, ownUserId, maxAgeDays);
+    if (!id) throw new NotFoundException('Ride not found');
+    return id;
+  }
+
+  // False: as for resolveStaffFlag; staffDispute says which
+  resolveStaffDispute(
+    tx: EntityManager,
+    disputeId: string,
+    staffId: string,
+    reason: string,
+    ownUserId: string | null,
+    maxAgeDays: number | null,
+  ): Promise<boolean> {
+    return this.rides.resolveStaffRecord(tx, 'ride_disputes', disputeId, staffId, reason, ownUserId, maxAgeDays);
   }
 
   async get(userId: string, rideId: string): Promise<Ride> {

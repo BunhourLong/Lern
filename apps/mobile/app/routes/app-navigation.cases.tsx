@@ -16,6 +16,7 @@ import {
 import { Alert, AppState, Platform } from 'react-native';
 import type { TabSelectedEvent } from 'react-native-screens';
 import { createCore, type Core } from '../boot/core';
+import type { CaptureFiles } from '../services/capture-files.service';
 import type { PushNative } from '../services/push.service';
 import type { KeyValueStore, SecretStore } from '../services/storage.service';
 
@@ -305,6 +306,19 @@ function getApp() {
   return loadedApp;
 }
 
+// No identity captures on this phone: these cases never take one
+const noCaptures = (): CaptureFiles => ({
+  readManifest: () => undefined,
+  writeManifest: () => undefined,
+  keep: () => undefined,
+  size: () => 0,
+  remove: () => undefined,
+  discard: () => undefined,
+  wipe: () => undefined,
+  sweepCamera: () => undefined,
+  upload: async () => ({ status: 204, text: '' }),
+});
+
 async function mountApp({
   routes,
   kv = memoryKv(),
@@ -330,6 +344,7 @@ async function mountApp({
     elapsed: () => mockClock.now,
     push: fakePushNative(),
     appVersion: '1.0',
+    captures: noCaptures(),
   });
   mockHarness.core = core;
   mockHarness.startApp = () => {
@@ -930,6 +945,8 @@ export function registerAppNavigationCases(tabKind: 'custom' | 'native') {
             applied = true;
             return { status: 201, body: driverProfile };
           },
+          // Applying renews the token for its new role; same access token as the sign-in
+          'POST /auth/refresh': () => ({ status: 200, body: tokenPair(1) }),
           'GET /drivers/me': () => ({ status: 200, body: driverProfile }),
           [EARNINGS_PATH_DAY]: () => ({
             status: 200,
@@ -987,8 +1004,9 @@ export function registerAppNavigationCases(tabKind: 'custom' | 'native') {
           call => `${call.method} ${call.path}`,
         );
         const applyIndex = paths.indexOf('POST /drivers/me');
-        expect(paths.slice(applyIndex, applyIndex + 3)).toEqual([
+        expect(paths.slice(applyIndex, applyIndex + 4)).toEqual([
           'POST /drivers/me',
+          'POST /auth/refresh',
           'GET /me',
           'GET /drivers/me',
         ]);

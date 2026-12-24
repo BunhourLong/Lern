@@ -66,6 +66,16 @@ export class LocationRepository {
     return rows[0];
   }
 
+  // recorded_at is unique within a ride (one point per 10 s bucket), so the order is total
+  tripPoints(rideId: string, limit: number): Promise<LocationPoint[]> {
+    return this.db.query<LocationPoint[]>(
+      `SELECT ST_Y(position::geometry) AS lat, ST_X(position::geometry) AS lng,
+              to_char(recorded_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS "recordedAt"
+       FROM trip_points WHERE ride_id = $1 ORDER BY recorded_at LIMIT $2`,
+      [rideId, limit],
+    );
+  }
+
   // Fresh = received in the last 60 s by the server clock (a slow phone clock leaves recorded_at behind).
   // The point is inlined, not a CTE, so ORDER BY <-> can walk the GiST index.
   nearby(p: Point, radiusM: number, limit: number): Promise<NearbyDriver[]> {

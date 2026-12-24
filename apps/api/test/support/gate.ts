@@ -3,11 +3,16 @@ import type { DataSource } from 'typeorm';
 // Race-test gate (concurrency-test skill): locks `table` so racing statements queue at the database, proves they
 // overlapped by counting lock waiters, then lets them go. Waiters are counted across the whole database, so
 // suites using it run on isolatedDatabase().
-export async function lockTable(db: DataSource, table: string, mode = 'ACCESS EXCLUSIVE') {
+export function lockTable(db: DataSource, table: string, mode = 'ACCESS EXCLUSIVE') {
+  return holdLock(db, `LOCK TABLE ${table} IN ${mode} MODE`);
+}
+
+// The same gate around any locking statement, e.g. one row FOR UPDATE, which plain reads of the table still pass
+export async function holdLock(db: DataSource, statement: string, params: unknown[] = []) {
   const gate = db.createQueryRunner();
   await gate.connect();
   await gate.startTransaction();
-  await gate.query(`LOCK TABLE ${table} IN ${mode} MODE`);
+  await gate.query(statement, params);
   let released = false;
   const release = async () => {
     if (released) return;

@@ -10,6 +10,10 @@ const REDACT = [
   'req.headers["x-csrf-token"]',
   'req.headers.referer',
   'res.headers["set-cookie"]',
+  // A failed query's values: staff notes, phone numbers, tokens. Postgres repeats them in detail.
+  'err.parameters',
+  'err.detail',
+  'err.driverError',
 ];
 
 // pino-http hands this the standard serialized request: keep the path, drop the query

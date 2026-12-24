@@ -1,5 +1,5 @@
 import type { Availability, DriverProfile, DriverVerificationAttempt, Earnings } from '@lern/contracts';
-import { Body, Controller, Get, Post, Put, Query } from '@nestjs/common';
+import { Body, Controller, Get, HttpCode, HttpStatus, Param, Post, Put, Query } from '@nestjs/common';
 import { ZodSerializerDto } from 'nestjs-zod';
 import { type AuthUser, CurrentUser, Roles } from '../auth/auth.decorators';
 import { Idempotent } from '../shared/idempotency/idempotency.interceptor';
@@ -8,6 +8,7 @@ import { AvailabilityDto, SetAvailabilityDto } from './dto/set-availability.dto'
 import { DriverProfileDto } from './dto/driver-profile.dto';
 import { DriverVerificationAttemptDto } from './dto/driver-verification.dto';
 import { EarningsDto, EarningsQueryDto } from './dto/earnings.dto';
+import { SubmitDriverVerificationDto } from './dto/submit-driver-verification.dto';
 import { DriversService } from './drivers.service';
 
 // "me" routes only: the caller's id comes from the token, so there is no other driver's id to tamper with
@@ -52,6 +53,20 @@ export class DriversController {
   @ZodSerializerDto(DriverVerificationAttemptDto)
   startVerification(@CurrentUser() user: AuthUser): Promise<DriverVerificationAttempt> {
     return this.drivers.startVerification(user.id);
+  }
+
+  // The id stays a plain string: a malformed one answers the same 404 as someone else's attempt
+  @Post('verification/:id/submit')
+  @Roles('driver')
+  @Idempotent()
+  @HttpCode(HttpStatus.OK)
+  @ZodSerializerDto(DriverVerificationAttemptDto)
+  submitVerification(
+    @CurrentUser() user: AuthUser,
+    @Param('id') id: string,
+    @Body() body: SubmitDriverVerificationDto,
+  ): Promise<DriverVerificationAttempt> {
+    return this.drivers.submitVerification(user.id, id, body.licenceQrText);
   }
 
   @Get('verification')

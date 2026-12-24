@@ -1,18 +1,25 @@
 import { Client } from '@duosecurity/duo_universal';
 import { DynamicModule, Module, type Provider } from '@nestjs/common';
 import { APP_GUARD } from '@nestjs/core';
+import { LocationModule } from '../location/location.module';
 import { OutboxModule } from '../outbox/outbox.module';
+import { RidesModule } from '../rides/rides.module';
 import type { Config } from '../shared/config/env';
+import { UsersModule } from '../users/users.module';
 import { AdminAuditController } from './admin-audit.controller';
 import { AdminAuditRepository } from './admin-audit.repository';
 import { AdminAuditService } from './admin-audit.service';
 import { AdminDriverVerificationsController } from './admin-driver-verifications.controller';
-import { AdminDriverVerificationsService } from './admin-driver-verifications.service';
+import { AdminDriverVerificationsService, MEDIA_GRANT_KEY } from './admin-driver-verifications.service';
 import { AdminDriversController } from './admin-drivers.controller';
 import { AdminDriversService } from './admin-drivers.service';
 import { AdminInvitesController } from './admin-invites.controller';
 import { AdminInvitesRepository } from './admin-invites.repository';
 import { AdminInvitesService } from './admin-invites.service';
+import { AdminRideDisputesController } from './admin-ride-disputes.controller';
+import { AdminRideFlagsController } from './admin-ride-flags.controller';
+import { AdminRidesController } from './admin-rides.controller';
+import { AdminRidesService } from './admin-rides.service';
 import { AdminRolesController } from './admin-roles.controller';
 import { AdminRolesRepository } from './admin-roles.repository';
 import { AdminRolesService } from './admin-roles.service';
@@ -20,8 +27,10 @@ import { AdminStaffController } from './admin-staff.controller';
 import { AdminStaffRepository } from './admin-staff.repository';
 import { AdminStaffService } from './admin-staff.service';
 import { AdminUsersController } from './admin-users.controller';
+import { AdminUsersRepository } from './admin-users.repository';
 import { AdminUsersService } from './admin-users.service';
 import { DevStaffMfaProvider } from './dev-staff-mfa.provider';
+import { deriveMediaGrantKey } from './domain/media-grant';
 import { deriveMfaStateKey } from './domain/mfa-state';
 import { DUO_CLIENT, DuoStaffMfaProvider } from './duo-staff-mfa.provider';
 import { StaffAuthController } from './staff-auth.controller';
@@ -51,7 +60,7 @@ export class AdminModule {
     return {
       module: AdminModule,
       // DriversService and MatchingService come from their configured global modules.
-      imports: [OutboxModule],
+      imports: [LocationModule, OutboxModule, RidesModule, UsersModule],
       controllers: [
         StaffAuthController,
         AdminRolesController,
@@ -61,12 +70,17 @@ export class AdminModule {
         AdminDriverVerificationsController,
         AdminDriversController,
         AdminUsersController,
+        AdminRidesController,
+        AdminRideFlagsController,
+        AdminRideDisputesController,
       ],
       providers: [
         AdminAuditRepository,
         AdminAuditService,
         AdminDriverVerificationsService,
         AdminDriversService,
+        AdminRidesService,
+        AdminUsersRepository,
         AdminUsersService,
         AdminInvitesRepository,
         AdminInvitesService,
@@ -78,6 +92,7 @@ export class AdminModule {
         StaffAuthService,
         ...mfaProviders(config),
         { provide: MFA_STATE_KEY, useValue: deriveMfaStateKey(config.JWT_SECRET) },
+        { provide: MEDIA_GRANT_KEY, useValue: deriveMediaGrantKey(config.JWT_SECRET) },
         { provide: ADMIN_COOKIE_SECURE, useValue: config.ADMIN_COOKIE_SECURE },
         { provide: APP_GUARD, useClass: StaffAuthGuard },
       ],

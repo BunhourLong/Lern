@@ -14,6 +14,8 @@ import {
 import type { io } from 'socket.io-client';
 import { createStore } from 'zustand/vanilla';
 import { ApiError, createApi } from '../services/api.service';
+import type { CaptureFiles } from '../services/capture-files.service';
+import { createKyc } from '../services/kyc.service';
 import {
   createOfflineQueue,
   type QueuedStep,
@@ -30,6 +32,7 @@ import { createActiveRideStore } from '../stores/active-ride.store';
 import { appGate, createAppConfigStore } from '../stores/app-config.store';
 import { createConnectionStore } from '../stores/connection.store';
 import { createDriverModeStore } from '../stores/driver-mode.store';
+import { createKycStore } from '../stores/kyc.store';
 import { createLanguageStore } from '../stores/language.store';
 import { createRawEventsStore } from '../stores/raw-events.store';
 import { createSecurityStore } from '../stores/security.store';
@@ -52,6 +55,8 @@ export type CoreDeps = {
   elapsed: () => number; // monotonic ms for PIN waits (performance.now in the app): the device clock can be moved
   push: PushNative; // React Native Firebase in the app
   appVersion: string; // this build's version, for the minimum-version gate
+  captures: CaptureFiles; // the identity-check photos and video, in the app's cache
+  now?: () => number; // device clock, only to delete old captures
   sleep?: (ms: number) => Promise<void>; // backoff between offline retries
 };
 
@@ -98,6 +103,8 @@ export function createCore({
   elapsed,
   push: pushNative,
   appVersion,
+  captures,
+  now = Date.now,
   sleep = wait,
 }: CoreDeps) {
   const session = createSessionStore();
@@ -109,6 +116,7 @@ export function createCore({
   const connection = createConnectionStore();
   const security = createSecurityStore();
   const language = createLanguageStore(kv, deviceLocale);
+  const kycStore = createKycStore();
   const pinLock = createPinLock({
     secret: pin,
     kv,
@@ -142,6 +150,7 @@ export function createCore({
     connection.getState().setConnected(false); // close() fires disconnect only while connected; reset here so sign-out never relies on it
     push.stop();
     queue.clear();
+    kyc.clear(); // identity photos never outlive the account that took them
     driverMode.setState({
       availability: null,
       verification: null,
@@ -162,6 +171,14 @@ export function createCore({
     onSignedOut: () => {
       forget().catch(() => undefined);
     },
+  });
+  const kyc = createKyc({
+    api,
+    files: captures,
+    store: kycStore,
+    live,
+    refreshProfile: () => refreshAvailability(),
+    now,
   });
   const queue = createOfflineQueue({
     store: kv,
@@ -298,6 +315,11 @@ export function createCore({
               : state.availability,
           verification: profile.verification,
         }));
+        // Connect and resume come through here: the attempt is re-read and waiting captures go
+        if (profile.verification === 'pending') {
+          kyc.open(user.id);
+          kyc.refresh().catch(() => undefined);
+        } else kyc.clear();
       }
     } catch {
       // Keep the last known driver status. The next resume or reconnect retries.
@@ -335,6 +357,7 @@ export function createCore({
     cacheSession(user, verification);
     usingCachedSession = false;
     session.getState().signedIn(user);
+    kyc.open(user.id);
     driverMode.setState({
       availability: profile?.availability ?? null,
       verification,
@@ -359,6 +382,9 @@ export function createCore({
         onOffer: offer => activeRide.getState().applyOffer(offer),
         onPosition: position => activeRide.getState().applyPosition(position),
         onConnectivity: c => activeRide.getState().applyConnectivity(c),
+        onDriverUpdated: () => {
+          refreshAvailability();
+        },
         onRejected: event =>
           console.warn(`dropped a malformed ${event} payload`),
       },
@@ -394,7 +420,9 @@ export function createCore({
       connection,
       security,
       language,
+      kyc: kycStore,
     },
+    kyc,
     api,
     queue,
     refreshAvailability,
@@ -420,6 +448,7 @@ export function createCore({
         usingCachedSession = true;
         driverMode.setState({ verification: cached.verification });
         session.getState().signedIn(cached.me);
+        kyc.open(cached.me.id);
       }
       const current = live();
       for (let delay = 1000; current(); delay = Math.min(delay * 2, 60_000)) {
@@ -431,6 +460,7 @@ export function createCore({
           if (restored === 'none') {
             if (cached) driverMode.setState({ verification: null });
             push.stop();
+            kyc.clear();
           }
           return;
         }
@@ -468,6 +498,10 @@ export function createCore({
         if (!(err instanceof ApiError && err.status === 409)) throw err;
       }
       if (!current()) return;
+      // The new role is a claim in the access token: without a refresh every driver route answers 403
+      const restored = await api.restore();
+      if (restored === 'offline') throw new ApiError(0, null);
+      if (restored !== 'ok' || !current()) return;
       const user = await api.me();
       if (current()) await start(user);
     },

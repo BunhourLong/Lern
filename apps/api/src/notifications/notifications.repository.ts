@@ -1,4 +1,4 @@
-import type { PushLocale, RegisterDevice } from '@lern/contracts';
+import type { PushLocale, PushPlatform, RegisterDevice } from '@lern/contracts';
 import { Injectable } from '@nestjs/common';
 import { DataSource } from 'typeorm';
 import { runIdempotentTx } from '../shared/idempotency/idempotency.interceptor';
@@ -40,6 +40,14 @@ export class NotificationsRepository {
       [userIds],
     );
     return row;
+  }
+
+  // Never the token. Capped: parallel register() calls can leave extra rows until the next one trims them.
+  devices(userId: string): Promise<{ platform: PushPlatform; locale: PushLocale; updatedAt: Date }[]> {
+    return this.db.query(
+      'SELECT platform, locale, updated_at AS "updatedAt" FROM device_tokens WHERE user_id = $1 ORDER BY updated_at DESC LIMIT $2',
+      [userId, MAX_TOKENS_PER_USER],
+    );
   }
 
   async remove(tokens: string[]): Promise<void> {

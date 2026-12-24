@@ -21,3 +21,18 @@ buildscript {
 
 apply plugin: "com.facebook.react.rootproject"
 apply plugin: "expo-root-project"
+
+// expo-camera's CameraX brings media3 1.9.0 and its guava 33.3.1-android (SNYK-JAVA-COMGOOGLEGUAVA-20825054).
+// Every module, because CI's Snyk scans :expo on its own; only the -android flavour, build tools use -jre.
+// shortcut: a forced version, it also lowers a newer one; remove it when expo-camera's CameraX/media3 brings guava 33.7.2 or newer.
+subprojects {
+    configurations.configureEach {
+        resolutionStrategy.eachDependency { details ->
+            def requested = details.requested
+            if (requested.group == "com.google.guava" && requested.name == "guava" && requested.version?.endsWith("-android")) {
+                details.useVersion("33.8.0-android")
+                details.because("SNYK-JAVA-COMGOOGLEGUAVA-20825054")
+            }
+        }
+    }
+}

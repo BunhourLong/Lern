@@ -1,8 +1,16 @@
-import type { VerificationMediaSlot } from '@lern/contracts';
+import type { DriverVerificationStatus, VerificationMediaSlot } from '@lern/contracts';
 import { Injectable } from '@nestjs/common';
 import { DataSource, type EntityManager } from 'typeorm';
 
 export type ClaimedMedia = { id: string; objectKey: string; slot: VerificationMediaSlot };
+
+// What staff may see of one slot. nowSec is the database clock in whole epoch seconds, for the view grant's deadline.
+export type ViewableAttempt = {
+  driverId: string;
+  status: DriverVerificationStatus;
+  capture: { mediaId: string; objectKey: string; contentType: string } | null;
+  nowSec: number;
+};
 
 const UPLOADS_PER_ATTEMPT = 15;
 // A claim commits before the object is deleted, so no live row ever points at a deleted object. It counts the try and
@@ -18,6 +26,23 @@ export class VerificationMediaRepository {
   // driver_id in the same query: someone else's attempt reads like a missing one
   async ownsAttempt(attemptId: string, driverId: string): Promise<boolean> {
     return (await this.db.query<unknown[]>('SELECT 1 FROM driver_verifications WHERE id = $1 AND driver_id = $2', [attemptId, driverId])).length === 1;
+  }
+
+  // Viewable: a submitted or refused attempt's active capture that isn't due for purging, so an approval ends viewing at
+  // once, before the sweep. undefined = no such attempt.
+  async view(m: EntityManager, attemptId: string, slot: VerificationMediaSlot): Promise<ViewableAttempt | undefined> {
+    const [row] = await m.query<(Omit<ViewableAttempt, 'capture'> & { mediaId: string | null; objectKey: string; contentType: string })[]>(
+      `SELECT v.driver_id AS "driverId", v.status, m.id AS "mediaId", m.object_key AS "objectKey", m.content_type AS "contentType",
+              floor(extract(epoch FROM clock_timestamp()))::float8 AS "nowSec"
+       FROM driver_verifications v
+       LEFT JOIN verification_media m ON m.attempt_id = v.id AND m.slot = $2 AND m.state = 'active'
+         AND v.status IN ('submitted', 'rejected') AND (m.purge_after IS NULL OR m.purge_after > clock_timestamp())
+       WHERE v.id = $1`,
+      [attemptId, slot],
+    );
+    if (!row) return undefined;
+    const { driverId, status, nowSec, mediaId, objectKey, contentType } = row;
+    return { driverId, status, nowSec, capture: mediaId === null ? null : { mediaId, objectKey, contentType } };
   }
 
   // Autocommit, before the bytes go to the store, so a crash after the put leaves a row the sweep finds (orphan after
@@ -58,6 +83,29 @@ export class VerificationMediaRepository {
       [attemptId, slot],
     );
     return rows.map((r) => r.id);
+  }
+
+  // Submit holds the captures for review: no deadline until the decision. The UPDATE row-locks them, so a capture the
+  // sweep claimed first isn't returned, even when that claim commits while this waits for it.
+  async hold(tx: EntityManager, attemptId: string): Promise<VerificationMediaSlot[]> {
+    const [rows] = await tx.query<[{ slot: VerificationMediaSlot }[], number]>(
+      `UPDATE verification_media SET purge_after = NULL WHERE attempt_id = $1 AND state = 'active' RETURNING slot`,
+      [attemptId],
+    );
+    return rows.map((r) => r.slot);
+  }
+
+  // M7.D1 A3: approved captures are due at once, refused ones a week after the decision; they stay active until the
+  // sweep takes them, so staff can still view a refused one.
+  // shortcut: the hourly media-purge sweep is the only timer, so approved captures wait up to one interval (the A3 SLA
+  // is 1 h); add a purge job on decision if the policy needs it faster.
+  async retain(tx: EntityManager, attemptId: string, outcome: 'approved' | 'rejected'): Promise<void> {
+    await tx.query(
+      `UPDATE verification_media SET purge_reason = $2::text,
+         purge_after = now() + CASE $2::text WHEN 'rejected' THEN interval '7 days' ELSE interval '0' END
+       WHERE attempt_id = $1 AND state = 'active'`,
+      [attemptId, outcome],
+    );
   }
 
   // false = the sweep claimed the staged row first, so its object may already be gone
