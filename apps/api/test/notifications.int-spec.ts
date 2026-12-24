@@ -1,9 +1,11 @@
 import type { INestApplication } from '@nestjs/common';
 import { randomUUID } from 'node:crypto';
+import { setTimeout as after } from 'node:timers/promises';
 import request from 'supertest';
 import type { App } from 'supertest/types';
 import { DataSource } from 'typeorm';
 import { type Actor, bootApp, signIn } from './support/actors';
+import { holdLock } from './support/gate';
 
 let app: INestApplication<App>;
 const http = () => request(app.getHttpServer());
@@ -122,27 +124,19 @@ it('counts a re-registered token as new, so a phone in use is not the one trimme
   expect(await tokensOf(me)).toEqual([...tokens.slice(2), tokens[0], added]);
 });
 
-it('never trims a token another user took over while the trim waited for it', async () => {
+it('does not wait to trim a token another user is taking over, and leaves it to them', async () => {
   const [me, other] = [await signIn(app), await signIn(app)];
   const oldest = newToken();
   await put(me, { token: oldest, platform: 'android' }).expect(204);
   for (let i = 0; i < 4; i++) await put(me, { token: newToken(), platform: 'android' }).expect(204);
 
-  // The takeover holds the row; the trim of `me` selects it, then waits for that lock
-  const takeover = db().createQueryRunner();
-  await takeover.connect();
-  await takeover.startTransaction();
-  await takeover.query('UPDATE device_tokens SET user_id = $1, updated_at = now() WHERE token = $2', [other.id, oldest]);
+  // The takeover holds the row the trim of `me` would pick
+  await using takeover = await holdLock(db(), 'UPDATE device_tokens SET user_id = $1, updated_at = now() WHERE token = $2', [other.id, oldest]);
   const trim = put(me, { token: newToken(), platform: 'android' }).then((r) => r.status);
-  for (let waiting = 0; waiting === 0; ) {
-    await new Promise((resolve) => setTimeout(resolve, 20));
-    [{ waiting }] = await db().query<{ waiting: number }[]>(
-      `SELECT count(*)::int AS waiting FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND query LIKE '%DELETE FROM device_tokens%'`,
-    );
-  }
-  await takeover.commitTransaction();
+  // Released before the assertion, so a trim that waits fails here instead of hanging
+  const status = await Promise.race([trim, after(3000, 'waited on the takeover', { ref: false })]);
   await takeover.release();
 
-  expect(await trim).toBe(204);
+  expect(status).toBe(204);
   expect(await tokensOf(other)).toEqual([oldest]);
 });

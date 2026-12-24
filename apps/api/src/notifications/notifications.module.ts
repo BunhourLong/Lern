@@ -2,6 +2,7 @@ import { DynamicModule, Module } from '@nestjs/common';
 import { Redis } from 'ioredis';
 import type { Config } from '../shared/config/env';
 import { DevPushProvider } from './dev-push.provider';
+import { DeviceTokensService } from './device-tokens.service';
 import { fcmMessaging, FcmPushProvider } from './fcm-push.provider';
 import { NotificationsController } from './notifications.controller';
 import { NotificationsRepository } from './notifications.repository';
@@ -20,6 +21,7 @@ export class NotificationsModule {
       providers: [
         NotificationsRepository,
         NotificationsService,
+        DeviceTokensService,
         { provide: PushQueue, inject: [Redis], useFactory: (redis: Redis) => new PushQueue(redis, config.QUEUE_PREFIX) },
         {
           provide: PushProvider,
@@ -28,7 +30,7 @@ export class NotificationsModule {
             config.PUSH_PROVIDER === 'fcm' ? new FcmPushProvider(fcmMessaging(config.FIREBASE_SERVICE_ACCOUNT_PATH!)) : new DevPushProvider(),
         },
       ],
-      exports: [NotificationsService],
+      exports: [NotificationsService, DeviceTokensService],
     };
   }
 }

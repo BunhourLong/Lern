@@ -1,5 +1,6 @@
 import type { RegisterDevice } from '@lern/contracts';
 import { Injectable, type OnApplicationBootstrap } from '@nestjs/common';
+import { SessionsService } from '../auth/sessions.service';
 import { localize, type Push, pushFor } from './domain/push-message';
 import { NotificationsRepository } from './notifications.repository';
 import { PushProvider } from './push.provider';
@@ -17,6 +18,7 @@ export class NotificationsService implements OnApplicationBootstrap {
     private readonly tokens: NotificationsRepository,
     private readonly provider: PushProvider,
     private readonly queue: PushQueue,
+    private readonly sessions: SessionsService,
   ) {}
 
   // After bootstrap: handlers need the DB
@@ -24,8 +26,8 @@ export class NotificationsService implements OnApplicationBootstrap {
     this.queue.process((push) => this.deliver(push));
   }
 
-  register(userId: string, device: RegisterDevice): Promise<void> {
-    return this.tokens.register(userId, device);
+  register(userId: string, sessionId: string | undefined, device: RegisterDevice): Promise<void> {
+    return this.tokens.register(userId, sessionId, device, (tx) => this.sessions.lockLive(tx, userId, sessionId));
   }
 
   devices(userId: string) {

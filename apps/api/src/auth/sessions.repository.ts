@@ -56,6 +56,16 @@ export class SessionsRepository {
     await tx.query(`SELECT pg_advisory_xact_lock(hashtextextended($1::text, 0))`, [familyId]);
   }
 
+  // When this user's sign-in began, or undefined once it has no usable refresh token
+  async liveStart(tx: EntityManager, userId: string, familyId: string): Promise<Date | undefined> {
+    const [row] = await tx.query<{ startedAt: Date; live: boolean | null }[]>(
+      `SELECT min(created_at) AS "startedAt", bool_or(revoked_at IS NULL AND expires_at > now()) AS live
+       FROM refresh_tokens WHERE family_id = $1 AND user_id = $2`,
+      [familyId, userId],
+    );
+    return row.live ? row.startedAt : undefined;
+  }
+
   // New families are excluded by the user lock. Include recently closed families in the disconnect:
   // a socket can outlive ordinary logout by the remaining lifetime of its access token.
   async revokeAll(tx: EntityManager, userId: string): Promise<number> {

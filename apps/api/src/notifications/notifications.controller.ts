@@ -1,5 +1,5 @@
 import { Body, Controller, HttpCode, HttpStatus, Put } from '@nestjs/common';
-import { type AuthUser, CurrentUser } from '../auth/auth.decorators';
+import { type AuthUser, CurrentUser, SessionId } from '../auth/auth.decorators';
 import { Idempotent } from '../shared/idempotency/idempotency.interceptor';
 import { RegisterDeviceDto } from './dto/register-device.dto';
 import { NotificationsService } from './notifications.service';
@@ -11,7 +11,7 @@ export class NotificationsController {
   @Put('device-token')
   @HttpCode(HttpStatus.NO_CONTENT)
   @Idempotent()
-  register(@CurrentUser() user: AuthUser, @Body() body: RegisterDeviceDto): Promise<void> {
-    return this.notifications.register(user.id, body);
+  register(@CurrentUser() user: AuthUser, @SessionId() sessionId: string | undefined, @Body() body: RegisterDeviceDto): Promise<void> {
+    return this.notifications.register(user.id, sessionId, body);
   }
 }

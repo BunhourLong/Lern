@@ -132,8 +132,8 @@ export function createPush({ native, register, onWake, onOpen }: PushDeps) {
         warn(err);
       }
     },
-    // shortcut: signing out offline leaves the token registered, so generic pushes can reach this phone until the app
-    // next starts online or someone signs in; add a server-side delete if a phone that stays signed out ever matters
+    // shortcut: the server unregisters on logout, but a logout that never reaches it is not retried, so generic pushes
+    // can reach this phone until someone signs in on it; retry the lost logout (M9.18)
     async stop(): Promise<void> {
       initial = null;
       stopRegistration();

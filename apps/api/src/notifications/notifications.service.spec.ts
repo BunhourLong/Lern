@@ -3,6 +3,7 @@ import { pushFor } from './domain/push-message';
 import type { NotificationsRepository } from './notifications.repository';
 import type { PushProvider } from './push.provider';
 import type { PushQueue } from './push-queue';
+import type { SessionsService } from '../auth/sessions.service';
 
 const cancelled = {
   id: '1',
@@ -19,7 +20,7 @@ const cancelled = {
   },
 };
 const service = (addBulk: jest.Mock) =>
-  new NotificationsService({} as NotificationsRepository, {} as PushProvider, { addBulk } as unknown as PushQueue);
+  new NotificationsService({} as NotificationsRepository, {} as PushProvider, { addBulk } as unknown as PushQueue, {} as SessionsService);
 
 // BullMQ waits for Redis without limit, and this runs inside the outbox claim's transaction: a stall must fail it
 // (the rows stay, the deterministic job id makes the eventual late add harmless) instead of holding it open
@@ -62,6 +63,7 @@ it('removes a dead token and still retries when only the first language group re
     { targets, remove } as unknown as NotificationsRepository,
     { send },
     {} as PushQueue,
+    {} as SessionsService,
   );
   const delivered = notifications.deliver(pushFor(cancelled)!);
   await expect(delivered).rejects.toThrow('FCM asked for a retry');
