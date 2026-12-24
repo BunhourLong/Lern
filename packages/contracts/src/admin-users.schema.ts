@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { adminDriverRatingsPageSchema, adminDriverRidesPageSchema } from './admin-drivers.schema';
 import { adminReasonSchema } from './admin-rbac.schema';
 import { phoneSchema } from './otp.schema';
 import { pushLocaleSchema, pushPlatformSchema } from './push.schema';
@@ -34,3 +35,9 @@ export const adminUserNoteSchema = z.object({ id: z.uuid(), body: z.string(), au
 export type AdminUserNote = z.infer<typeof adminUserNoteSchema>;
 export const adminUserNotesPageSchema = z.object({ items: z.array(adminUserNoteSchema), nextCursor: z.string().nullable() });
 export type AdminUserNotesPage = z.infer<typeof adminUserNotesPageSchema>;
+
+// GET /admin/users/:userId/rides and /ratings: the driver page's shapes, for the person's rides as the rider
+export const adminUserRidesPageSchema = adminDriverRidesPageSchema;
+export type AdminUserRidesPage = z.infer<typeof adminUserRidesPageSchema>;
+export const adminUserRatingsPageSchema = adminDriverRatingsPageSchema;
+export type AdminUserRatingsPage = z.infer<typeof adminUserRatingsPageSchema>;

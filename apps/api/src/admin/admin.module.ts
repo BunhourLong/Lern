@@ -1,6 +1,7 @@
 import { Client } from '@duosecurity/duo_universal';
 import { DynamicModule, Module, type Provider } from '@nestjs/common';
 import { APP_GUARD } from '@nestjs/core';
+import { LocationModule } from '../location/location.module';
 import { OutboxModule } from '../outbox/outbox.module';
 import { RidesModule } from '../rides/rides.module';
 import type { Config } from '../shared/config/env';
@@ -15,6 +16,8 @@ import { AdminDriversService } from './admin-drivers.service';
 import { AdminInvitesController } from './admin-invites.controller';
 import { AdminInvitesRepository } from './admin-invites.repository';
 import { AdminInvitesService } from './admin-invites.service';
+import { AdminRidesController } from './admin-rides.controller';
+import { AdminRidesService } from './admin-rides.service';
 import { AdminRolesController } from './admin-roles.controller';
 import { AdminRolesRepository } from './admin-roles.repository';
 import { AdminRolesService } from './admin-roles.service';
@@ -55,7 +58,7 @@ export class AdminModule {
     return {
       module: AdminModule,
       // DriversService and MatchingService come from their configured global modules.
-      imports: [OutboxModule, RidesModule, UsersModule],
+      imports: [LocationModule, OutboxModule, RidesModule, UsersModule],
       controllers: [
         StaffAuthController,
         AdminRolesController,
@@ -65,12 +68,14 @@ export class AdminModule {
         AdminDriverVerificationsController,
         AdminDriversController,
         AdminUsersController,
+        AdminRidesController,
       ],
       providers: [
         AdminAuditRepository,
         AdminAuditService,
         AdminDriverVerificationsService,
         AdminDriversService,
+        AdminRidesService,
         AdminUsersRepository,
         AdminUsersService,
         AdminInvitesRepository,

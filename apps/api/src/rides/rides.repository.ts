@@ -1,5 +1,6 @@
 import {
   type AdminDriverRatingsPage,
+  type AdminRideDetail,
   type CancelReason,
   type DRIVER_RESTRICTED_REASON,
   type CreateRating,
@@ -56,6 +57,7 @@ export type MatchableRide = { status: RideStatus; riderId: string; vehicleType: 
 
 // The ride's side for history: a fixed map, so the column is never taken from input
 const HISTORY_SIDE = { rider: 'rider_id', driver: 'driver_id' } as const;
+export type RideSide = keyof typeof HISTORY_SIDE;
 export type RideHistoryRow = RideHistoryItem & { cursorAt: string };
 // Literal lists that match the partial indexes (active: the one-active-per-side uniques), never built from input
 const HISTORY_FINISHED = `'completed', 'cancelled', 'no_driver_found'`;
@@ -66,9 +68,24 @@ const HISTORY_STATUSES = {
     driver: `'driver_assigned', 'driver_arrived', 'in_progress'`,
   },
 } as const;
-export type DriverRatingRow = AdminDriverRatingsPage['items'][number] & { rideId: string; cursorAt: string };
-// Only what the person got as the driver: they may be rated as a rider too
-const DRIVER_RATINGS = 'FROM ratings t JOIN rides r ON r.id = t.ride_id WHERE r.driver_id = $1 AND t.to_user = $1';
+export type RatingRow = AdminDriverRatingsPage['items'][number] & { rideId: string; cursorAt: string };
+// Only what the person got on that side: they may be rated on the other one too. Only completed rides have ratings;
+// saying so lets the partial history indexes find the rides.
+const received = (side: RideSide) =>
+  `FROM ratings t JOIN rides r ON r.id = t.ride_id WHERE r.${HISTORY_SIDE[side]} = $1 AND r.status = 'completed' AND t.to_user = $1`;
+
+// The price lines as the quote stored them (r = rides, q = quotes)
+const LINES = `json_build_object(
+  'trip', json_build_object('amountMinor', (q.breakdown->>'tripMinor')::bigint, 'currency', r.currency),
+  'surge', json_build_object('amountMinor', (q.breakdown->>'surgeMinor')::bigint, 'currency', r.currency),
+  'bookingFee', json_build_object('amountMinor', (q.breakdown->>'bookingFeeMinor')::bigint, 'currency', r.currency)
+)`;
+
+// The one rule for a ride staff open by id: $1 the ride, $2 the caller's own app user (never a ride they were on), $3
+// their window in days; NULL = none. driver_id is NULL while searching, hence IS DISTINCT FROM behind the $2 check.
+const STAFF_RIDE = `r.id = $1
+  AND ($2::uuid IS NULL OR (r.rider_id <> $2 AND r.driver_id IS DISTINCT FROM $2))
+  AND ($3::int IS NULL OR r.created_at >= now() - make_interval(days => $3::int))`;
 
 @Injectable()
 export class RidesRepository {
@@ -176,11 +193,7 @@ export class RidesRepository {
          json_build_object('lat', ST_Y(r.dropoff::geometry), 'lng', ST_X(r.dropoff::geometry)) AS dropoff,
          to_char(e.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS "completedAt",
          q.distance_m AS "distanceM", q.duration_s AS "durationS", q.surge_bp AS "surgeBp",
-         json_build_object(
-           'trip', json_build_object('amountMinor', (q.breakdown->>'tripMinor')::bigint, 'currency', r.currency),
-           'surge', json_build_object('amountMinor', (q.breakdown->>'surgeMinor')::bigint, 'currency', r.currency),
-           'bookingFee', json_build_object('amountMinor', (q.breakdown->>'bookingFeeMinor')::bigint, 'currency', r.currency)
-         ) AS lines,
+         ${LINES} AS lines,
          json_build_object('amountMinor', r.fare_minor, 'currency', r.currency) AS total,
          CASE WHEN r.driver_id = $2 THEN json_build_object(
            'commission', json_build_object('amountMinor', r.commission_minor, 'currency', r.currency),
@@ -195,12 +208,42 @@ export class RidesRepository {
     return row;
   }
 
+  // Staff detail: one statement, so status and timeline agree. A ride has one event per version, so the list is small.
+  async staffDetail(rideId: string, ownUserId: string | null, maxAgeDays: number | null): Promise<AdminRideDetail | undefined> {
+    const [row] = await this.db.query<AdminRideDetail[]>(
+      `SELECT r.id, r.status, r.vehicle_type AS "vehicleType",
+         json_build_object('amountMinor', r.fare_minor, 'currency', r.currency) AS fare,
+         to_char(r.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS "createdAt",
+         q.distance_m AS "distanceM", q.duration_s AS "durationS", q.surge_bp AS "surgeBp",
+         ${LINES} AS lines,
+         r.rider_id AS "riderId", r.driver_id AS "driverId", r.cancel_reason AS "cancelReason",
+         (SELECT coalesce(json_agg(json_build_object(
+              'seq', e.seq, 'status', e.status, 'actor', e.actor,
+              'at', to_char(e.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')) ORDER BY e.seq), '[]')
+            FROM ride_events e WHERE e.ride_id = r.id) AS timeline
+       FROM rides r JOIN quotes q ON q.id = r.quote_id
+       WHERE ${STAFF_RIDE}`,
+      [rideId, ownUserId, maxAgeDays],
+    );
+    return row;
+  }
+
+  async staffPlaces(rideId: string, ownUserId: string | null, maxAgeDays: number | null): Promise<Pick<Ride, 'pickup' | 'dropoff'> | undefined> {
+    const [row] = await this.db.query<Pick<Ride, 'pickup' | 'dropoff'>[]>(
+      `SELECT json_build_object('lat', ST_Y(r.pickup::geometry), 'lng', ST_X(r.pickup::geometry)) AS pickup,
+         json_build_object('lat', ST_Y(r.dropoff::geometry), 'lng', ST_X(r.dropoff::geometry)) AS dropoff
+       FROM rides r WHERE ${STAFF_RIDE}`,
+      [rideId, ownUserId, maxAgeDays],
+    );
+    return row;
+  }
+
   // Rides of one side, newest first. The row comparison picks up after the cursor (null: the first page), and
   // matches the partial history indexes. cursorAt keeps microseconds (a JS Date would skip or repeat rows).
   // maxAgeDays hides older rides (staff with a window), by the DB clock.
   async history(
     userId: string,
-    side: keyof typeof HISTORY_SIDE,
+    side: RideSide,
     after: { at: string; id: string } | null,
     limit: number,
     maxAgeDays: number | null = null,
@@ -221,24 +264,24 @@ export class RidesRepository {
     );
   }
 
-  async driverRatingSummary(driverId: string): Promise<Pick<AdminDriverRatingsPage, 'count' | 'average'>> {
+  async ratingSummary(userId: string, side: RideSide): Promise<Pick<AdminDriverRatingsPage, 'count' | 'average'>> {
     const [row] = await this.db.query<Pick<AdminDriverRatingsPage, 'count' | 'average'>[]>(
-      `SELECT count(*)::int AS count, round(avg(t.stars), 2)::float8 AS average ${DRIVER_RATINGS}`,
-      [driverId],
+      `SELECT count(*)::int AS count, round(avg(t.stars), 2)::float8 AS average ${received(side)}`,
+      [userId],
     );
     return row;
   }
 
-  // shortcut: sorts all of one driver's ratings; add an index past ~50k.
-  driverRatings(driverId: string, after: { at: string; id: string } | null, limit: number): Promise<DriverRatingRow[]> {
-    return this.db.query<DriverRatingRow[]>(
+  // shortcut: sorts all of one person's ratings on that side; add an index past ~50k.
+  ratings(userId: string, side: RideSide, after: { at: string; id: string } | null, limit: number): Promise<RatingRow[]> {
+    return this.db.query<RatingRow[]>(
       `SELECT t.ride_id AS "rideId", t.stars, t.comment,
          to_char(t.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS "createdAt",
          to_char(t.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS "cursorAt"
-       ${DRIVER_RATINGS} AND ($2::timestamptz IS NULL OR (t.created_at, t.ride_id) < ($2::timestamptz, $3::uuid))
+       ${received(side)} AND ($2::timestamptz IS NULL OR (t.created_at, t.ride_id) < ($2::timestamptz, $3::uuid))
        ORDER BY t.created_at DESC, t.ride_id DESC
        LIMIT $4`,
-      [driverId, after?.at ?? null, after?.id ?? null, limit],
+      [userId, after?.at ?? null, after?.id ?? null, limit],
     );
   }
 

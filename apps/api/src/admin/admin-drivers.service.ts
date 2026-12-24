@@ -65,11 +65,11 @@ export class AdminDriversService {
   async rides(actor: StaffActor, rawUserId: string, query: AdminDriverVerificationListQuery): Promise<AdminDriverRidesPage> {
     const window = rideWindowDaysForStaff(actor);
     if (!window.allowed) throw new ForbiddenException();
-    return this.rideHistory.staffDriverRides(await this.driverId(rawUserId), query, window.maxAgeDays);
+    return this.rideHistory.staffRides(await this.driverId(rawUserId), 'driver', query, window.maxAgeDays);
   }
 
   async ratings(rawUserId: string, query: AdminDriverVerificationListQuery): Promise<AdminDriverRatingsPage> {
-    return this.rideHistory.staffDriverRatings(await this.driverId(rawUserId), query);
+    return this.rideHistory.staffRatings(await this.driverId(rawUserId), 'driver', query);
   }
 
   async balance(rawUserId: string): Promise<AdminDriverBalance> {

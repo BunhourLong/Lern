@@ -5,6 +5,8 @@ import type {
   AdminUserNote,
   AdminUserNotesPage,
   AdminUserPhone,
+  AdminUserRatingsPage,
+  AdminUserRidesPage,
   AdminUserSearchResult,
 } from '@lern/contracts';
 import { ForbiddenException, HttpException, HttpStatus, Injectable, NotFoundException, UnauthorizedException } from '@nestjs/common';
@@ -13,6 +15,7 @@ import { DataSource, type EntityManager } from 'typeorm';
 import { SessionsService } from '../auth/sessions.service';
 import { NotificationsService } from '../notifications/notifications.service';
 import { OutboxService } from '../outbox/outbox.service';
+import { RidesService } from '../rides/rides.service';
 import { claimStaffNoContent, runIdempotentTx } from '../shared/idempotency/idempotency.interceptor';
 import { decodeKeysetCursor, encodeKeysetCursor, uuidCursorIdSchema } from '../shared/pagination/cursor';
 import { consume } from '../shared/redis/rate-limit';
@@ -21,7 +24,7 @@ import { UsersService } from '../users/users.service';
 import { AdminAuditRepository } from './admin-audit.repository';
 import { AdminRolesRepository } from './admin-roles.repository';
 import { AdminUsersRepository } from './admin-users.repository';
-import { isSelfAction, maskPhone, type StaffActor } from './domain/attribute-rules';
+import { isSelfAction, maskPhone, rideWindowDaysForStaff, type StaffActor } from './domain/attribute-rules';
 
 // App users as staff see them. The full phone leaves this service only through revealPhone.
 @Injectable()
@@ -36,6 +39,7 @@ export class AdminUsersService {
     private readonly notifications: NotificationsService,
     private readonly userNotes: AdminUsersRepository,
     private readonly redis: Redis,
+    private readonly rideHistory: RidesService,
   ) {}
 
   async search(actor: StaffActor, phone: string): Promise<AdminUserSearchResult> {
@@ -51,6 +55,19 @@ export class AdminUsersService {
 
   async detail(userId: string): Promise<AdminUserDetail> {
     return this.masked(await this.existing(userId));
+  }
+
+  // The person's rides and ratings as the rider; what they did as a driver is on the driver page
+  async rides(actor: StaffActor, userId: string, query: AdminDriverVerificationListQuery): Promise<AdminUserRidesPage> {
+    const window = rideWindowDaysForStaff(actor);
+    if (!window.allowed) throw new ForbiddenException();
+    await this.existing(userId);
+    return this.rideHistory.staffRides(userId, 'rider', query, window.maxAgeDays);
+  }
+
+  async ratings(userId: string, query: AdminDriverVerificationListQuery): Promise<AdminUserRatingsPage> {
+    await this.existing(userId);
+    return this.rideHistory.staffRatings(userId, 'rider', query);
   }
 
   revealPhone(actorId: string, userId: string, reason: string, ip: string): Promise<AdminUserPhone> {

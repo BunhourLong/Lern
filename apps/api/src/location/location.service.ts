@@ -45,6 +45,11 @@ export class LocationService {
     return { dropped };
   }
 
+  // One ride's recorded positions, oldest first. The caller decides who may see them.
+  tripPoints(rideId: string, limit: number): Promise<LocationPoint[]> {
+    return this.locations.tripPoints(rideId, limit);
+  }
+
   // Nearest available drivers by straight line; road ETA re-ranking is M4's
   nearby(p: Point, radiusM: number, limit: number): Promise<NearbyDriver[]> {
     return this.locations.nearby(p, radiusM, limit);

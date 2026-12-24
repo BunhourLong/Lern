@@ -40,7 +40,7 @@ export const adminDriverVerificationHistoryPageSchema = z.object({
 export type AdminDriverVerificationHistoryPage = z.infer<typeof adminDriverVerificationHistoryPageSchema>;
 
 // items are the finished rides; no places, rider or commission
-const adminDriverRideSchema = rideHistoryItemSchema.pick({ id: true, status: true, vehicleType: true, fare: true, createdAt: true });
+export const adminDriverRideSchema = rideHistoryItemSchema.pick({ id: true, status: true, vehicleType: true, fare: true, createdAt: true });
 export const adminDriverRidesPageSchema = z.object({
   current: adminDriverRideSchema.nullable(),
   items: z.array(adminDriverRideSchema),

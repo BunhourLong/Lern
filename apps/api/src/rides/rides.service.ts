@@ -3,6 +3,7 @@ import {
   type AdminDriverRatingsPage,
   type AdminDriverRidesPage,
   type AdminDriverVerificationListQuery,
+  type AdminRideDetail,
   type CancelReason,
   DRIVER_RESTRICTED_REASON,
   type CreateRating,
@@ -29,7 +30,7 @@ import { DriversService } from '../drivers/drivers.service';
 import { runIdempotentTx } from '../shared/idempotency/idempotency.interceptor';
 import { decodeKeysetCursor, encodeKeysetCursor, uuidCursorIdSchema } from '../shared/pagination/cursor';
 import { MatchingQueue } from '../shared/queue/matching-queue';
-import { type MatchableRide, RidesRepository } from './rides.repository';
+import { type MatchableRide, RidesRepository, type RideSide } from './rides.repository';
 
 const CONFLICTS: Record<string, string> = {
   rides_quote_id_key: 'Quote already booked',
@@ -211,24 +212,37 @@ export class RidesService {
     return { items, nextCursor: rows.length > query.limit && last ? encodeKeysetCursor({ at: last.cursorAt, id: last.id }) : null };
   }
 
-  // Staff view of a driver's rides (admin, which checks the permission and passes its window). The current ride is read
+  // Staff view of one side's rides (admin, which checks the permission and passes its window). The current ride is read
   // first, then the finished page, one after the other: a ride ending in between shows twice, never not at all.
-  async staffDriverRides(driverId: string, query: AdminDriverVerificationListQuery, maxAgeDays: number | null): Promise<AdminDriverRidesPage> {
-    const [current] = await this.rides.history(driverId, 'driver', null, 1, maxAgeDays, 'active');
-    return { current: current ?? null, ...(await this.history(driverId, { ...query, as: 'driver' }, maxAgeDays)) };
+  async staffRides(userId: string, side: RideSide, query: AdminDriverVerificationListQuery, maxAgeDays: number | null): Promise<AdminDriverRidesPage> {
+    const [current] = await this.rides.history(userId, side, null, 1, maxAgeDays, 'active');
+    return { current: current ?? null, ...(await this.history(userId, { ...query, as: side }, maxAgeDays)) };
   }
 
-  // Staff view of the ratings a driver got
-  async staffDriverRatings(driverId: string, query: AdminDriverVerificationListQuery): Promise<AdminDriverRatingsPage> {
+  // Staff view of the ratings a person got on one side
+  async staffRatings(userId: string, side: RideSide, query: AdminDriverVerificationListQuery): Promise<AdminDriverRatingsPage> {
     const after = query.cursor === undefined ? null : decodeKeysetCursor(query.cursor, uuidCursorIdSchema);
     const [summary, rows] = await Promise.all([
-      this.rides.driverRatingSummary(driverId),
-      this.rides.driverRatings(driverId, after, query.limit + 1),
+      this.rides.ratingSummary(userId, side),
+      this.rides.ratings(userId, side, after, query.limit + 1),
     ]);
     const items = rows.slice(0, query.limit);
     const last = items.at(-1);
     // rideId and cursorAt aren't in the item schema: the serializer strips them
     return { ...summary, items, nextCursor: rows.length > query.limit && last ? encodeKeysetCursor({ at: last.cursorAt, id: last.rideId }) : null };
+  }
+
+  // One ride as staff may read it. Unknown, outside the window and the caller's own all answer the same 404.
+  async staffDetail(rideId: string, ownUserId: string | null, maxAgeDays: number | null): Promise<AdminRideDetail> {
+    const ride = await this.rides.staffDetail(rideId, ownUserId, maxAgeDays);
+    if (!ride) throw new NotFoundException('Ride not found');
+    return ride;
+  }
+
+  async staffPlaces(rideId: string, ownUserId: string | null, maxAgeDays: number | null): Promise<Pick<Ride, 'pickup' | 'dropoff'>> {
+    const places = await this.rides.staffPlaces(rideId, ownUserId, maxAgeDays);
+    if (!places) throw new NotFoundException('Ride not found');
+    return places;
   }
 
   async get(userId: string, rideId: string): Promise<Ride> {

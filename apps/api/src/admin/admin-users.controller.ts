@@ -3,6 +3,10 @@ import {
   type AdminUserNote,
   type AdminUserNotesPage,
   type AdminUserPhone,
+  type AdminUserRatingsPage,
+  adminUserRatingsPageSchema,
+  type AdminUserRidesPage,
+  adminUserRidesPageSchema,
   type AdminUserSearchResult,
   IDEMPOTENCY_KEY_HEADER,
   idempotencyKeySchema,
@@ -45,6 +49,29 @@ export class AdminUsersController {
   @ZodSerializerDto(AdminUserDetailDto)
   detail(@Param('userId', ParseUUIDPipe) userId: string): Promise<AdminUserDetail> {
     return this.users.detail(userId.toLowerCase());
+  }
+
+  @Get(':userId/rides')
+  @RequirePermission('users.view', 'rides.view')
+  @AdminRule(noSelfUser('userId'))
+  @ZodSerializerDto(adminUserRidesPageSchema)
+  rides(
+    @CurrentStaff() s: StaffSessionContext,
+    @Param('userId', ParseUUIDPipe) userId: string,
+    @Query() query: AdminDriverVerificationListQueryDto,
+  ): Promise<AdminUserRidesPage> {
+    return this.users.rides(s, userId.toLowerCase(), query);
+  }
+
+  @Get(':userId/ratings')
+  @RequirePermission('users.view')
+  @AdminRule(noSelfUser('userId'))
+  @ZodSerializerDto(adminUserRatingsPageSchema)
+  ratings(
+    @Param('userId', ParseUUIDPipe) userId: string,
+    @Query() query: AdminDriverVerificationListQueryDto,
+  ): Promise<AdminUserRatingsPage> {
+    return this.users.ratings(userId.toLowerCase(), query);
   }
 
   @Post(':userId/phone/reveal')
