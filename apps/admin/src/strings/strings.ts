@@ -95,7 +95,7 @@ export const strings = {
     confirmApprove: 'Approve this driver? The captures are deleted and this can\'t be undone.',
     success: { approve: 'Application approved.', refuse: 'Application refused.' },
     errors: {
-      forbiddenView: 'You do not have permission to view driver applications.',
+      forbiddenView: 'You do not have permission to view driver applications, or this is your own driver account.',
       notFound: 'Application not found.',
       forbiddenDecision: 'You do not have permission to decide this, or this is your own driver account.',
       conflict: 'This application or the driver\'s account has changed, so nothing was saved. Check the details below.',
