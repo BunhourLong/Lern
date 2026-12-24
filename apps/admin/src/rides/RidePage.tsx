@@ -6,6 +6,7 @@ import { money, Timestamp } from '../accounts/sections';
 import { hasPermission, useSession, type PermissionRequirement } from '../auth/session';
 import { NotFoundPage } from '../layout/NotFoundPage';
 import { casePermissions } from '../ride-cases/api';
+import { OpenDispute } from '../ride-disputes/OpenDispute';
 import { strings } from '../strings/strings';
 import { TripPath } from './TripPath';
 
@@ -69,6 +70,7 @@ function Ride({ rideId }: { rideId: string }) {
           {can(casePermissions['ride-disputes']) && (
             <p><Link to={`/ride-disputes?status=all&rideId=${ride.id}`}>{disputeCopy.ridePageLink}</Link></p>
           )}
+          <OpenDispute rideId={ride.id} />
           <Fare ride={ride} />
           <Timeline events={ride.timeline} />
           <TripPath rideId={rideId} allowed={can('rides.trip_points.view')} />

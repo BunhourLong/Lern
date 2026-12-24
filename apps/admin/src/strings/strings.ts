@@ -290,6 +290,21 @@ export const strings = {
     notStaff: 'Not a staff member',
     disputeLabel: (id: string) => `Dispute ${id.slice(0, 8)}`,
     ridePageLink: 'Disputes for this ride',
+    opening: {
+      title: 'Open a dispute',
+      open: 'Open a dispute',
+      question: 'Open a dispute for this ride?',
+      consequence: 'Staff who can view disputes will see this text. The ride, the fare and the driver do not change, and nobody is told.',
+      description: 'Description (staff only; the rider and driver do not see it)',
+      invalid: 'Enter a description of up to 1,000 characters.',
+      confirm: 'Confirm new dispute',
+      opened: 'Dispute opened.',
+      check: 'Check the disputes for this ride',
+      errors: {
+        forbidden: 'You are no longer permitted to open disputes.',
+        unknown: 'No answer arrived for a dispute you sent, so it may or may not have been opened. Check the disputes for this ride before you send another. Sending the same description again from this page is safe; a changed description opens a separate dispute.',
+      },
+    },
     resolution: {
       resolve: 'Resolve dispute',
       question: 'Resolve this dispute?',
