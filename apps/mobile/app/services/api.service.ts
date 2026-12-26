@@ -1,5 +1,6 @@
 import {
   type ActiveRides,
+  type ActiveRidesQuery,
   activeRidesSchema,
   type AppConfig,
   appConfigSchema,
@@ -243,8 +244,18 @@ export function createApi(deps: ApiDeps) {
       await deps.refreshToken.set(pair.refreshToken);
     },
     me: (): Promise<Me> => send('GET', '/me', meSchema),
-    activeRide: (): Promise<ActiveRides> =>
-      send('GET', '/me/active-ride', activeRidesSchema),
+    // held: the ids the phone still shows, so the answer says how each stands now
+    activeRide: (held: ActiveRidesQuery = {}): Promise<ActiveRides> => {
+      const query = Object.entries(held)
+        .filter(([, id]) => id !== undefined)
+        .map(([name, id]) => `${name}=${encodeURIComponent(id)}`)
+        .join('&');
+      return send(
+        'GET',
+        query ? `/me/active-ride?${query}` : '/me/active-ride',
+        activeRidesSchema,
+      );
+    },
     ride: (rideId: string): Promise<Ride> =>
       send('GET', `/rides/${encodeURIComponent(rideId)}`, rideSchema),
     receipt: (rideId: string): Promise<Receipt> =>

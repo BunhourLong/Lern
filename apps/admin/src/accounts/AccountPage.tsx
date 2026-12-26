@@ -5,11 +5,12 @@ import { strings } from '../strings/strings';
 import { accountKey, getAccount, loadError, type Area } from './api';
 
 // One account's or ride's page: the record every section depends on, then what `children` makes of it
-export function AccountPage<T>({ area, userId, name, schema, children }: {
+export function AccountPage<T>({ area, userId, name, schema, back, children }: {
   area: Area;
   userId: string;
   name: string;
   schema: { parse(value: unknown): T };
+  back?: string;
   children: (record: T, state: { stale: boolean; reading: boolean }) => ReactNode;
 }) {
   const client = useQueryClient();
@@ -24,7 +25,7 @@ export function AccountPage<T>({ area, userId, name, schema, children }: {
   return (
     <div className="staff-page">
       <title>{strings.app.title(copy.detail)}</title>
-      <Link to={`/${area}`}>{copy.back}</Link>
+      <Link to={back ?? `/${area}`}>{copy.back}</Link>
       <h1 ref={heading} tabIndex={-1}>{copy.detail}</h1>
       <p className="staff-status" role="status">{detail.isPending && strings.drivers.loading(name)}</p>
       {detail.isError && (

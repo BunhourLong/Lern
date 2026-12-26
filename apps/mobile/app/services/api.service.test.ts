@@ -361,6 +361,49 @@ it('tells offline (status 0), a refusal (its status and body) and a malformed bo
   });
 });
 
+it('names what the phone holds in the active ride query, and nothing when it holds nothing', async () => {
+  const body = {
+    rider: null,
+    driver: null,
+    offer: null,
+    held: { rider: ride, driver: null, offer: null },
+    connectivity: {
+      rideId: ride.id,
+      stale: true,
+      lastSeenAt: '2026-01-01T00:00:00.000Z',
+    },
+  };
+  const s = server({ status: 200, body }, { status: 200, body }, { status: 200, body });
+  const { api: client } = api(s);
+  await expect(
+    client.activeRide({ riderRideId: ride.id, offerId: ride.id }),
+  ).resolves.toEqual(body);
+  await client.activeRide({ driverRideId: ride.id, offerId: undefined });
+  await client.activeRide({});
+  expect(s.calls.map(c => c.path)).toEqual([
+    `/me/active-ride?riderRideId=${ride.id}&offerId=${ride.id}`,
+    `/me/active-ride?driverRideId=${ride.id}`,
+    '/me/active-ride',
+  ]);
+});
+
+it('refuses a snapshot with a malformed held', async () => {
+  const s = server({
+    status: 200,
+    body: {
+      rider: null,
+      driver: null,
+      offer: null,
+      held: { rider: { id: 'nope' }, driver: null, offer: null },
+    },
+  });
+  const { api: client } = api(s);
+  await expect(client.activeRide()).rejects.toMatchObject({
+    status: 200,
+    body: { error: 'BAD_RESPONSE' },
+  });
+});
+
 it('on a 401 refreshes once, keeps the rotated refresh token, and retries with the new access token', async () => {
   const s = server(
     { status: 401 },

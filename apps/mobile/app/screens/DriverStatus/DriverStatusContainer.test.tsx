@@ -1297,3 +1297,26 @@ describe('driver Home ride', () => {
     ).not.toBeChecked();
   });
 });
+
+test('keeps a dismissed ride and offer dismissed after the screen is mounted again', async () => {
+  const home = setupOffer({ ...pendingOffer, status: 'expired' });
+  home.activeRide.getState().applyRide(
+    {
+      ...driverRide,
+      id: '00000000-0000-4000-8000-000000000003',
+      status: 'completed',
+    },
+    'driver',
+  );
+  const dismiss = () => screen.queryAllByRole('button', { name: 'Dismiss' });
+  const view = await home.render();
+  expect(dismiss()).toHaveLength(2);
+  await fireEvent.press(dismiss()[0]);
+  await fireEvent.press(dismiss()[0]);
+  expect(dismiss()).toHaveLength(0);
+
+  await view.unmount(); // the app lock takes the screens down
+  await home.render();
+
+  expect(dismiss()).toHaveLength(0);
+});

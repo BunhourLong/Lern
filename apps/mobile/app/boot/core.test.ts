@@ -45,18 +45,22 @@ const offer = {
 };
 const pair = { accessToken: 'access-2', refreshToken: 'r'.repeat(43) };
 type Reply = { status: number; body?: unknown };
-type Routes = Record<string, () => Reply | Promise<Reply>>;
+// query: what followed the ?, handed to the one route that takes one (GET /me/active-ride)
+type Routes = Record<string, (query?: string) => Reply | Promise<Reply>>;
 
 // A server keyed by "METHOD /path"; offline = every request fails at the network
 function server(routes: Routes) {
   const calls: string[] = [];
   const state = { offline: false };
   const fetch = jest.fn(async (url: string, init: RequestInit) => {
-    const route = `${init.method} ${url.replace('http://api.test', '')}`;
+    const [route, query] = `${init.method} ${url.replace(
+      'http://api.test',
+      '',
+    )}`.split(/(?<=\/me\/active-ride)\?/);
     calls.push(route);
     if (state.offline || !routes[route])
       throw new TypeError('Network request failed');
-    const { status, body } = await routes[route]();
+    const { status, body } = await routes[route](query);
     return {
       status,
       ok: status < 300,
@@ -2627,4 +2631,578 @@ describe('identity check', () => {
     expect(core.stores.session.getState().status).toBe('signed_out');
     expect(s.calls.slice(-1)).toEqual(['POST /auth/refresh']);
   });
+});
+
+describe('reconciling jobs with the server', () => {
+  const jobsKey = 'active-jobs.v1';
+  const userB = { ...me, id: '00000000-0000-4000-8000-0000000000d2' };
+  const driving = { ...ride('driver_assigned', 2), id: otherRideId };
+  const point = {
+    lat: 11.55,
+    lng: 104.92,
+    recordedAt: '2026-11-01T10:00:00.000Z',
+  };
+
+  // What a server that names `held` answers
+  const read = ({ held = {}, ...now }: Record<string, unknown> = {}) => ({
+    status: 200,
+    body: {
+      rider: null,
+      driver: null,
+      offer: null,
+      ...now,
+      held: { rider: null, driver: null, offer: null, ...(held as object) },
+    },
+  });
+
+  function deferred() {
+    let resolve!: (reply: Reply) => void;
+    const promise = new Promise<Reply>(done => (resolve = done));
+    return { promise, resolve };
+  }
+
+  // asked: the query of every read, '' when the phone named nothing
+  function phone(extra: Routes = {}, first = read()) {
+    const asked: string[] = [];
+    let answer: () => Reply | Promise<Reply> = () => first;
+    const s = server(
+      routes({
+        'GET /me/active-ride': query => {
+          asked.push(query ?? '');
+          return answer();
+        },
+        ...extra,
+      }),
+    );
+    const f = fakeIo();
+    return {
+      s,
+      f,
+      d: deps(s, f, pair.refreshToken),
+      asked,
+      answers(next: typeof answer) {
+        answer = next;
+      },
+    };
+  }
+
+  // A fresh app on the same phone (storage and Keychain), connected
+  async function launch(d: ReturnType<typeof deps>, f = fakeIo()) {
+    const core = createCore({ ...d, io: f.io });
+    await core.boot();
+    f.fire('connect');
+    await settle();
+    return { core, f, jobs: core.stores.activeRide.getState };
+  }
+
+  async function reconnect(f: ReturnType<typeof fakeIo>) {
+    f.fire('disconnect');
+    f.fire('connect');
+    await settle();
+  }
+
+  it.each([
+    ['rider', 'completed'],
+    ['rider', 'cancelled'],
+    ['rider', 'no_driver_found'],
+    ['driver', 'completed'],
+    ['driver', 'cancelled'],
+  ] as const)(
+    'shows how a held %s ride ended while the socket was down: %s',
+    async (side, status) => {
+      const p = phone({}, read({ [side]: ride('searching', 4) }));
+      const { f, jobs } = await launch(p.d, p.f);
+      p.answers(() => read({ held: { [side]: ride(status, 5) } }));
+
+      await reconnect(f);
+
+      expect({ asked: p.asked.at(-1), ride: jobs()[side] }).toEqual({
+        asked: `${side}RideId=${rideId}`,
+        ride: ride(status, 5),
+      });
+    },
+  );
+
+  it.each(['rider', 'driver'] as const)(
+    'names a %s ride that was active before the app was killed, until it has seen it end',
+    async side => {
+      const p = phone({}, read({ [side]: ride('in_progress', 4) }));
+      await launch(p.d, p.f);
+      p.answers(() => read({ held: { [side]: ride('completed', 5) } }));
+
+      const { jobs } = await launch(p.d);
+      expect({ asked: p.asked.at(-1), ride: jobs()[side] }).toEqual({
+        asked: `${side}RideId=${rideId}`,
+        ride: ride('completed', 5),
+      });
+
+      p.answers(() => read());
+      await launch(p.d);
+      expect(p.asked.at(-1)).toBe('');
+    },
+  );
+
+  it.each(['unlocked', 'locked'])(
+    'names the remembered ride after an offline boot from the cached session, app %s',
+    async lock => {
+      const p = phone({}, read({ rider: ride('in_progress', 4) }));
+      const first = await launch(p.d, p.f);
+      if (lock === 'locked') await first.core.enableLock('123456');
+      p.answers(() => read({ held: { rider: ride('completed', 5) } }));
+      p.s.state.offline = true;
+      let retry!: () => void;
+      const f = fakeIo();
+      const core = createCore({
+        ...p.d,
+        io: f.io,
+        sleep: () => new Promise<void>(resolve => (retry = resolve)),
+      });
+      const booting = core.boot();
+      await settle();
+      expect(core.stores.session.getState().status).toBe('signed_in');
+
+      p.s.state.offline = false;
+      retry();
+      await booting;
+      f.fire('connect');
+      await settle();
+
+      expect({
+        asked: p.asked.at(-1),
+        ride: core.stores.activeRide.getState().rider,
+        locked: core.stores.security.getState().locked,
+      }).toEqual({
+        asked: `riderRideId=${rideId}`,
+        ride: ride('completed', 5),
+        locked: lock === 'locked',
+      });
+    },
+  );
+
+  it('keeps a booking confirmed while the read was in flight, and reads again naming it', async () => {
+    const booked = ride('searching', 1);
+    const p = phone({ 'POST /rides': () => ({ status: 201, body: booked }) });
+    const { core, f, jobs } = await launch(p.d, p.f);
+    const stale = deferred();
+    p.answers(() => stale.promise);
+    f.fire('connect');
+    await settle();
+    await core.book('quote');
+    p.answers(() => read({ rider: booked, held: { rider: booked } }));
+
+    stale.resolve(read());
+    await settle();
+
+    expect({ asked: p.asked.slice(1), ride: jobs().rider }).toEqual({
+      asked: ['', `riderRideId=${rideId}`],
+      ride: booked,
+    });
+  });
+
+  it('keeps an offer that arrived while the read was in flight, and reads again naming it', async () => {
+    const p = phone();
+    const { f, jobs } = await launch(p.d, p.f);
+    const stale = deferred();
+    p.answers(() => stale.promise);
+    f.fire('connect');
+    await settle();
+    f.fire(OFFER_UPDATED_EVENT, offer);
+    p.answers(() => read({ offer, held: { offer } }));
+
+    stale.resolve(read());
+    await settle();
+
+    expect(p.asked.slice(1)).toEqual(['', `offerId=${offerId}`]);
+    expect(jobs().offer).toMatchObject({ id: offerId, status: 'pending' });
+  });
+
+  it('never applies the older of two overlapping reads that answer in reverse order', async () => {
+    const booked = ride('searching', 1);
+    const p = phone();
+    const { f, jobs } = await launch(p.d, p.f);
+    const older = deferred();
+    const newer = deferred();
+    const replies = [older.promise, newer.promise];
+    p.answers(() => replies.shift() ?? read({ rider: booked }));
+    f.fire('connect');
+    f.fire('connect');
+    await settle();
+
+    newer.resolve(read({ rider: booked }));
+    await settle();
+    older.resolve(read());
+    await settle();
+
+    expect({ reads: p.asked.length, ride: jobs().rider }).toEqual({
+      reads: 4,
+      ride: booked,
+    });
+  });
+
+  it('keeps a ride ended during the read, when the read still says it is active', async () => {
+    const p = phone({}, read({ rider: ride('in_progress', 4) }));
+    const { f, jobs } = await launch(p.d, p.f);
+    const older = deferred();
+    p.answers(() => older.promise);
+    f.fire('connect');
+    await settle();
+    f.fire(RIDE_UPDATED_EVENT, ride('completed', 5));
+
+    older.resolve(
+      read({
+        rider: ride('in_progress', 4),
+        held: { rider: ride('in_progress', 4) },
+      }),
+    );
+    await settle();
+
+    expect(jobs().rider).toEqual(ride('completed', 5));
+  });
+
+  it.each(['declined', 'expired'])(
+    'keeps an offer %s during the read, when the read still says it is pending',
+    async status => {
+      const p = phone({}, read({ offer }));
+      const { f, jobs } = await launch(p.d, p.f);
+      const older = deferred();
+      p.answers(() => older.promise);
+      f.fire('connect');
+      await settle();
+      f.fire(OFFER_UPDATED_EVENT, { ...offer, status });
+
+      older.resolve(read({ offer, held: { offer } }));
+      await settle();
+
+      expect(jobs().offer?.status).toBe(status);
+    },
+  );
+
+  it('keeps a ride accepted during the read', async () => {
+    const accepted = ride('driver_assigned', 2);
+    const p = phone(
+      {
+        [`POST /offers/${offerId}/accept`]: () => ({
+          status: 200,
+          body: accepted,
+        }),
+      },
+      read({ offer }),
+    );
+    const { core, f, jobs } = await launch(p.d, p.f);
+    const older = deferred();
+    p.answers(() => older.promise);
+    f.fire('connect');
+    await settle();
+    await core.accept(offerId);
+    p.answers(() =>
+      read({
+        driver: accepted,
+        held: { driver: accepted, offer: { ...offer, status: 'accepted' } },
+      }),
+    );
+
+    older.resolve(read({ offer, held: { offer } }));
+    await settle();
+
+    expect(jobs().driver).toEqual(accepted);
+    expect(p.asked.at(-1)).toBe(`driverRideId=${rideId}&offerId=${offerId}`);
+  });
+
+  it('names nothing the user has already dismissed', async () => {
+    const ended = read({
+      held: {
+        rider: ride('completed', 5),
+        offer: { ...offer, status: 'expired' },
+      },
+    });
+    const p = phone({}, read({ rider: ride('in_progress', 4), offer }));
+    const { f, jobs } = await launch(p.d, p.f);
+    p.answers(() => ended);
+    await reconnect(f);
+    jobs().dismissRiderRide(rideId);
+    jobs().dismissDriverItem(offerId);
+
+    await reconnect(f);
+
+    expect(p.asked.at(-1)).toBe('');
+  });
+
+  it('leaves no offer behind once the accepted ride ended and was dismissed', async () => {
+    const accepted = ride('driver_assigned', 2);
+    const p = phone(
+      {
+        [`POST /offers/${offerId}/accept`]: () => ({
+          status: 200,
+          body: accepted,
+        }),
+      },
+      read({ offer }),
+    );
+    const { core, f, jobs } = await launch(p.d, p.f);
+    await core.accept(offerId);
+    f.fire(RIDE_UPDATED_EVENT, ride('completed', 5));
+    // The server only says how the named ids stand
+    p.answers(() => {
+      const named = p.asked.at(-1)!;
+      return read({
+        held: {
+          driver: named.includes('driverRideId') ? ride('completed', 5) : null,
+          offer: named.includes('offerId')
+            ? { ...offer, status: 'accepted' }
+            : null,
+        },
+      });
+    });
+    jobs().dismissDriverItem(rideId);
+
+    await reconnect(f);
+    await reconnect(f);
+
+    expect([jobs().driver, jobs().offer]).toEqual([null, null]);
+  });
+
+  it('keeps the newer remembered driver ride when a restart sends an old queued step before any read', async () => {
+    const next = { ...ride('driver_assigned', 2), id: otherRideId };
+    const arrived = { ...next, status: 'driver_arrived', version: 3 };
+    const p = phone(
+      {
+        [`POST /rides/${rideId}/complete`]: () => ({
+          status: 200,
+          body: ride('completed', 5),
+        }),
+        [`POST /offers/${offerId}/accept`]: () => ({
+          status: 200,
+          body: next,
+        }),
+      },
+      read({ driver: ride('in_progress', 4) }),
+    );
+    const first = await launch(p.d, p.f);
+    p.s.state.offline = true;
+    await first.core.step(rideId, 'complete');
+    p.s.state.offline = false;
+    await first.core.accept(offerId);
+    p.answers(() => ({ status: 500 }));
+
+    const { core, f, jobs } = await launch(p.d);
+    expect(core.queue.pending().steps).toEqual([]);
+    expect(jobs().driver).toBeNull();
+    expect(p.d.kv.get(jobsKey)).toContain(otherRideId);
+
+    f.fire(RIDE_UPDATED_EVENT, arrived);
+    expect([jobs().rider, jobs().driver]).toEqual([null, arrived]);
+    await reconnect(f);
+    expect(p.asked.at(-1)).toBe(`driverRideId=${otherRideId}`);
+  });
+
+  it('shows the ride a queued step answers when no driver ride is held or remembered', async () => {
+    const p = phone({
+      [`POST /rides/${rideId}/complete`]: () => ({
+        status: 200,
+        body: ride('completed', 5),
+      }),
+    });
+    const { core, jobs } = await launch(p.d, p.f);
+
+    await core.step(rideId, 'complete');
+
+    expect(jobs().driver).toEqual(ride('completed', 5));
+  });
+
+  it('reads again when an older read answers after a newer one that changed no id', async () => {
+    const p = phone();
+    const { f, jobs } = await launch(p.d, p.f);
+    const older = deferred();
+    const newer = deferred();
+    const replies = [older.promise, newer.promise];
+    p.answers(() => replies.shift() ?? read());
+    f.fire('connect');
+    f.fire('connect');
+    await settle();
+
+    newer.resolve(read());
+    await settle();
+    older.resolve(read({ rider: ride('searching', 1) }));
+    await settle();
+
+    expect({ reads: p.asked.length, ride: jobs().rider }).toEqual({
+      reads: 4,
+      ride: null,
+    });
+  });
+
+  it('stops naming a remembered ride once a read has answered null for it', async () => {
+    const p = phone();
+    p.d.kv.set(
+      jobsKey,
+      JSON.stringify({ userId: me.id, riderRideId: rideId }),
+    );
+    const { f } = await launch(p.d, p.f);
+
+    await reconnect(f);
+
+    expect(p.asked).toEqual([`riderRideId=${rideId}`, '']);
+  });
+
+  it('forgets the remembered ids on sign-out: the next account names nothing', async () => {
+    let user = me;
+    const p = phone(
+      {
+        'GET /me': () => ({ status: 200, body: user }),
+        'POST /auth/otp/verify': () => ({ status: 200, body: pair }),
+        'POST /auth/logout': () => ({ status: 204 }),
+      },
+      read({ rider: ride('in_progress', 4) }),
+    );
+    const { core, f } = await launch(p.d, p.f);
+    expect(p.d.kv.get(jobsKey)).toContain(rideId);
+
+    await core.signOut();
+    expect(p.d.kv.get(jobsKey)).toBeUndefined();
+
+    user = userB;
+    p.answers(() => read());
+    await core.signIn('+85598765432', '123456');
+    f.fire('connect');
+    await settle();
+    expect(p.asked).toEqual(['', '']);
+  });
+
+  it('names nothing of the cached account when the stored token turns out to be another’s', async () => {
+    let user = me;
+    const p = phone(
+      { 'GET /me': () => ({ status: 200, body: user }) },
+      read({ rider: ride('in_progress', 4) }),
+    );
+    await launch(p.d, p.f);
+    expect(p.d.kv.get(jobsKey)).toContain(rideId);
+
+    user = userB;
+    p.answers(() => read());
+    await launch(p.d);
+
+    expect(p.asked).toEqual(['', '']);
+  });
+
+  it.each([
+    [
+      'its own',
+      JSON.stringify({ userId: me.id, riderRideId: rideId }),
+      `riderRideId=${rideId}`,
+    ],
+    [
+      'another account’s',
+      JSON.stringify({ userId: userB.id, riderRideId: rideId }),
+      '',
+    ],
+    ['corrupt', '{', ''],
+    ['empty', 'null', ''],
+    [
+      'holding a bad id',
+      JSON.stringify({
+        userId: me.id,
+        riderRideId: 'nope',
+        driverRideId: otherRideId,
+      }),
+      '',
+    ],
+  ])('reads with a remembered record that is %s', async (_, record, asked) => {
+    const p = phone();
+    p.d.kv.set(jobsKey, record);
+
+    const { core } = await launch(p.d, p.f);
+
+    expect(p.asked).toEqual([asked]);
+    expect(core.stores.session.getState().status).toBe('signed_in');
+  });
+
+  it.each([500, 400])(
+    'keeps the store and the remembered ids when the read answers %i, and still sends the queue',
+    async status => {
+      const p = phone(
+        {
+          'POST /drivers/me/locations': () => ({
+            status: 200,
+            body: { dropped: 0 },
+          }),
+        },
+        read({ driver: ride('in_progress', 4) }),
+      );
+      const { core, f, jobs } = await launch(p.d, p.f);
+      p.answers(() => ({ status }));
+      await core.reportPosition(point); // the fake socket is not up: queued
+
+      await reconnect(f);
+      expect(jobs().driver).toEqual(ride('in_progress', 4));
+      expect(core.queue.pending().points).toBe(0);
+
+      await launch(p.d); // its read fails too
+      await launch(p.d);
+      expect(p.asked.slice(1)).toEqual(
+        Array(3).fill(`driverRideId=${rideId}`),
+      );
+    },
+  );
+
+  it.each([
+    ['rider', ride('in_progress', 5)],
+    ['driver', { ...driving, status: 'driver_arrived', version: 3 }],
+  ] as const)(
+    'keeps both remembered ids when a %s event beats the first read after a restart',
+    async (side, event) => {
+      const jobsNow = { rider: ride('in_progress', 4), driver: driving };
+      const p = phone({}, read(jobsNow));
+      await launch(p.d, p.f);
+      const first = deferred();
+      p.answers(() => first.promise);
+      const { f, jobs } = await launch(p.d);
+      p.answers(() => read({ ...jobsNow, [side]: event }));
+
+      f.fire(RIDE_UPDATED_EVENT, event);
+      first.resolve(read(jobsNow));
+      await settle();
+
+      expect(p.asked.at(-1)).toBe(
+        `riderRideId=${rideId}&driverRideId=${otherRideId}`,
+      );
+      expect(jobs()[side]).toEqual(event);
+    },
+  );
+
+  it.each<[string, Reply]>([
+    ['replayed', { status: 200, body: ride('completed', 5) }],
+    [
+      'refused',
+      {
+        status: 409,
+        body: { code: 'INVALID_TRANSITION', ride: ride('completed', 5) },
+      },
+    ],
+  ])(
+    'keeps the newly accepted ride when a queued step of the old one is %s',
+    async (_, reply) => {
+      const next = { ...ride('driver_assigned', 2), id: otherRideId };
+      const p = phone(
+        {
+          [`POST /rides/${rideId}/complete`]: () => reply,
+          [`POST /offers/${offerId}/accept`]: () => ({
+            status: 200,
+            body: next,
+          }),
+        },
+        read({ driver: ride('in_progress', 4) }),
+      );
+      const { core, f, jobs } = await launch(p.d, p.f);
+      p.s.state.offline = true;
+      await core.step(rideId, 'complete'); // the server did it, the answer was lost
+      p.s.state.offline = false;
+      f.fire(OFFER_UPDATED_EVENT, { ...offer, rideId: otherRideId });
+      await core.accept(offerId);
+
+      await core.queue.flush();
+
+      expect(core.queue.pending().steps).toEqual([]);
+      expect(jobs().driver).toEqual(next);
+    },
+  );
 });

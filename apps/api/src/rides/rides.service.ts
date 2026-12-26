@@ -78,6 +78,12 @@ export class RidesService {
         const quote = await this.pricing.findQuote(tx, riderId, quoteId);
         if (!quote) throw new NotFoundException('Quote not found');
         if (quote.expired) throw new GoneException('Quote expired, request a new one');
+        // Row lock, held to commit: going online waits for it, then sees this ride (DriversService.setOnline)
+        const availability = (await this.drivers.lockState(tx, riderId))?.availability;
+        if (availability && availability !== 'offline') {
+          const message = 'Finish any offer or trip and go offline before booking a ride';
+          throw new ConflictException({ statusCode: HttpStatus.CONFLICT, code: 'DRIVER_NOT_OFFLINE', message, availability });
+        }
         return this.rides.insert(tx, riderId, { quoteId, ...quote });
       }, {
         afterCommit: (ride) => {
@@ -326,12 +332,18 @@ export class RidesService {
     return ride;
   }
 
-  async active(userId: string): Promise<Omit<ActiveRides, 'offer'>> {
-    const [rider, driver] = await Promise.all([
-      this.rides.findActive(userId, 'rider_id'),
-      this.rides.findActive(userId, 'driver_id'),
-    ]);
+  // Read in the caller's tx, one statement after another: m is one connection
+  async active(m: EntityManager, userId: string): Promise<Pick<ActiveRides, 'rider' | 'driver'>> {
+    const rider = await this.rides.findActive(m, userId, 'rider_id');
+    const driver = await this.rides.findActive(m, userId, 'driver_id');
     return { rider: rider ?? null, driver: driver ?? null };
+  }
+
+  // The named rides in whatever state they are in; null = not named, unknown or not the caller's on that side
+  async held(m: EntityManager, userId: string, ids: { rider?: string; driver?: string }) {
+    const rider = ids.rider && (await this.rides.findOnSide(m, ids.rider, userId, 'rider_id'));
+    const driver = ids.driver && (await this.rides.findOnSide(m, ids.driver, userId, 'driver_id'));
+    return { rider: rider || null, driver: driver || null };
   }
 
   // For the reconciler: flags opened this run, by reason

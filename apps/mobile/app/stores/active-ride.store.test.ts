@@ -180,3 +180,200 @@ it('takes a command response for another ride even when the held one never got i
   store.getState().applyRide(ride('a', 5, 'completed')); // the late event of the old ride
   expect(store.getState().rider).toEqual(ride('b', 1, 'searching'));
 });
+
+// A server that names `held`
+type Snapshot = Parameters<
+  ReturnType<ReturnType<typeof createActiveRideStore>['getState']>['applySnapshot']
+>[0];
+const read = ({
+  held,
+  ...now
+}: Partial<Omit<Snapshot, 'held'>> & {
+  held?: Partial<NonNullable<Snapshot['held']>>;
+} = {}): Snapshot => ({
+  rider: null,
+  driver: null,
+  offer: null,
+  ...now,
+  held: { rider: null, driver: null, offer: null, ...held },
+});
+
+describe('a read that names what the phone holds', () => {
+  it.each(['rider', 'driver'] as const)(
+    'takes the higher version of the %s ride, the read’s on a tie, and clears a null one',
+    side => {
+      const store = createActiveRideStore();
+      const s = store.getState;
+      s().applyRide(ride('a', 5, 'completed'), side);
+      s().applySnapshot(read({ held: { [side]: ride('a', 4, 'in_progress') } }));
+      expect(s()[side]).toEqual(ride('a', 5, 'completed'));
+
+      // the server rounds the places of an ended driver ride
+      const rounded = {
+        ...ride('a', 5, 'completed'),
+        pickup: { lat: 11.55, lng: 104.92 },
+      };
+      s().applySnapshot(read({ held: { [side]: rounded } }));
+      expect(s()[side]).toEqual(rounded);
+
+      s().applySnapshot(read()); // not the caller’s ride on this side
+      expect(s()[side]).toBeNull();
+    },
+  );
+
+  it('prefers the active ride to the held one it replaced', () => {
+    const store = createActiveRideStore();
+    const s = store.getState;
+    s().applyRide(ride('a', 4, 'in_progress'), 'rider');
+    s().applySnapshot(
+      read({
+        rider: ride('b', 1, 'searching'),
+        held: { rider: ride('a', 5, 'completed') },
+      }),
+    );
+    expect(s().rider).toEqual(ride('b', 1, 'searching'));
+  });
+
+  it.each(['declined', 'expired', 'cancelled'] as const)(
+    'shows how the held offer ended: %s',
+    status => {
+      const store = createActiveRideStore();
+      const s = store.getState;
+      s().applyOffer(offer('o', 'b'));
+      s().applySnapshot(read({ held: { offer: offer('o', 'b', status) } }));
+      expect(s().offer).toEqual(offer('o', 'b', status));
+    },
+  );
+
+  it('drops a held offer that was accepted: the ride carries it', () => {
+    const store = createActiveRideStore();
+    const s = store.getState;
+    s().applyOffer(offer('o', 'b'));
+    s().applySnapshot(read({ held: { offer: offer('o', 'b', 'accepted') } }));
+    expect(s().offer).toBeNull();
+  });
+
+  it('stores a held offer that is still pending but no longer live as expired', () => {
+    const store = createActiveRideStore();
+    const s = store.getState;
+    s().applyOffer(offer('o', 'b'));
+    s().applySnapshot(read({ held: { offer: offer('o', 'b') } }));
+    expect(s().offer).toEqual(offer('o', 'b', 'expired'));
+
+    s().applySnapshot(read());
+    expect(s().offer).toBeNull();
+  });
+
+  it('never turns an offer known as final back into pending', () => {
+    const store = createActiveRideStore();
+    const s = store.getState;
+    s().applyOffer(offer('o', 'b', 'declined'));
+    s().applySnapshot(
+      read({ offer: offer('o', 'b'), held: { offer: offer('o', 'b') } }),
+    );
+    expect(s().offer).toEqual(offer('o', 'b', 'declined'));
+  });
+
+  it('keeps the status of an offer known as final, with the rest as the read has it', () => {
+    const store = createActiveRideStore();
+    const s = store.getState;
+    const at4 = { lat: 11.5564, lng: 104.9282 };
+    const rounded = { lat: 11.556, lng: 104.928 }; // the server rounds an ended offer
+    s().applyOffer({ ...offer('o', 'b', 'declined'), pickup: at4 });
+    s().applySnapshot(
+      read({
+        held: { offer: { ...offer('o', 'b', 'expired'), pickup: rounded } },
+      }),
+    );
+    expect(s().offer).toEqual({
+      ...offer('o', 'b', 'declined'),
+      pickup: rounded,
+    });
+  });
+
+  it.each(['rider', 'driver'] as const)(
+    'never brings a dismissed %s ride back through a late event or answer',
+    side => {
+      const store = createActiveRideStore();
+      const s = store.getState;
+      s().applyRide(ride('a', 5, 'completed'), side);
+      if (side === 'rider') s().dismissRiderRide('a');
+      else s().dismissDriverItem('a');
+      s().applySnapshot(read());
+
+      s().applyRide(ride('a', 4, 'in_progress'));
+
+      expect([s().rider, s().driver]).toEqual([null, null]);
+
+      s().applyRide(ride('a', 4, 'in_progress'), side); // a replayed answer
+      expect([s().rider, s().driver]).toEqual([null, null]);
+    },
+  );
+
+  it('keeps a dismissed ride gone', () => {
+    const store = createActiveRideStore();
+    const s = store.getState;
+    s().applyRide(ride('a', 4, 'completed'), 'rider');
+    s().applyRide(ride('d', 4, 'cancelled'), 'driver');
+    s().dismissRiderRide('a');
+    s().dismissDriverItem('d');
+    s().applySnapshot(read());
+    expect([s().rider, s().driver]).toEqual([null, null]);
+    expect(s().dismissedDriverIds).toEqual(new Set(['d']));
+
+    s().reset();
+    expect(s().dismissedDriverIds).toEqual(new Set());
+  });
+
+  it('applies connectivity only for the rider ride it leaves on screen, newest first', () => {
+    const store = createActiveRideStore();
+    const s = store.getState;
+    const rider = ride('a', 2);
+    const seen = (stale: boolean, second: number, rideId = 'a') => ({
+      rideId,
+      stale,
+      lastSeenAt: at(second),
+    });
+    const apply = (connectivity?: ReturnType<typeof seen> | null) =>
+      s().applySnapshot(read({ rider, connectivity }));
+
+    apply(seen(false, 5, 'other'));
+    expect(s().connectivity).toBeNull();
+    apply(seen(false, 5));
+    expect(s().connectivity).toEqual(seen(false, 5));
+    apply(seen(true, 5)); // equal instant: silent wins
+    expect(s().connectivity).toEqual(seen(true, 5));
+    apply(seen(false, 5));
+    apply(seen(false, 4));
+    apply(null);
+    apply();
+    expect(s().connectivity).toEqual(seen(true, 5));
+    s().applyConnectivity(seen(false, 6));
+    expect(s().connectivity).toEqual(seen(false, 6));
+
+    s().applySnapshot(
+      read({
+        held: { rider: ride('a', 3, 'completed') },
+        connectivity: seen(true, 9),
+      }),
+    );
+    expect(s().connectivity).toBeNull();
+  });
+});
+
+it('holds no driver position or connectivity for an ended rider ride', () => {
+  const store = createActiveRideStore();
+  const s = store.getState;
+  const position = { rideId: 'a', lat: 11.5, lng: 104.9, recordedAt: at(2) };
+  const silent = { rideId: 'a', stale: true, lastSeenAt: at(2) };
+  s().applyRide(ride('a', 2), 'rider');
+  s().applyPosition(position);
+  s().applyConnectivity(silent);
+
+  s().applyRide(ride('a', 3, 'completed'));
+  expect([s().position, s().connectivity]).toEqual([null, null]);
+
+  s().applyPosition({ ...position, recordedAt: at(3) });
+  s().applyConnectivity({ ...silent, lastSeenAt: at(3) });
+  expect([s().position, s().connectivity]).toEqual([null, null]);
+});

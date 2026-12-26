@@ -158,7 +158,10 @@ describe('MatchingService.sync', () => {
     const riderWhoDrives = await driver(north(spot, 200));
     const declined = await driver(north(spot, 300));
     const fit = await driver(north(spot, 1500));
+    // Booking needs them offline (M9.3); the overlap matching must still skip is seeded by SQL
+    await http().put('/drivers/me/availability').set(riderWhoDrives.auth).send({ online: false }).expect(200);
     const ride = await book(riderWhoDrives, spot);
+    await db().query(`UPDATE drivers SET availability = 'available' WHERE user_id = $1`, [riderWhoDrives.id]);
     await db().query(
       `INSERT INTO ride_offers (ride_id, driver_id, status, distance_m, expires_at, responded_at)
        VALUES ($1, $2, 'declined', 300, now(), now())`,

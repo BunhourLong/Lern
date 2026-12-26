@@ -394,12 +394,18 @@ export class RidesRepository {
   }
 
   // The caller's ride on one side that hasn't ended; the partial uniques allow at most one per side
-  async findActive(userId: string, side: 'rider_id' | 'driver_id'): Promise<Ride | undefined> {
-    const [row] = await this.db.query<Ride[]>(
+  async findActive(m: EntityManager, userId: string, side: 'rider_id' | 'driver_id'): Promise<Ride | undefined> {
+    const [row] = await m.query<Ride[]>(
       `SELECT ${RIDE} FROM rides
        WHERE ${side} = $1 AND status IN ('searching', 'driver_assigned', 'driver_arrived', 'in_progress')`,
       [userId],
     );
+    return row;
+  }
+
+  // In any state, for the caller's side only: the other side reads as not found
+  async findOnSide(m: EntityManager, rideId: string, userId: string, side: 'rider_id' | 'driver_id'): Promise<Ride | undefined> {
+    const [row] = await m.query<Ride[]>(`SELECT ${RIDE} FROM rides WHERE id = $1 AND ${side} = $2`, [rideId, userId]);
     return row;
   }
 

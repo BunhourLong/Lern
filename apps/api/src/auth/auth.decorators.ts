@@ -16,3 +16,8 @@ export const Roles = (...roles: Role[]) => SetMetadata(ROLES, roles);
 export const CurrentUser = createParamDecorator(
   (_: unknown, ctx: ExecutionContext) => ctx.switchToHttp().getRequest<{ user: AuthUser }>().user,
 );
+
+// The access token's sign-in (refresh family). Absent on tokens issued before it was added.
+export const SessionId = createParamDecorator(
+  (_: unknown, ctx: ExecutionContext) => ctx.switchToHttp().getRequest<{ sid?: string }>().sid,
+);

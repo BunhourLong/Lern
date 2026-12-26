@@ -1,4 +1,4 @@
-import type { Offer, Ride } from '@lern/contracts';
+import type { DriverConnectivity, Offer, Ride } from '@lern/contracts';
 
 // What a client keeps when events arrive late, twice or out of order (at-least-once from any API instance).
 
@@ -21,15 +21,16 @@ export function keepRide(held: Ride | null, incoming: Ride): Ride {
   return incoming.version > held.version ? incoming : held;
 }
 
-// Offers carry no seq: pending is first and every other status is final, so a final beats pending and the first
-// final stays. A new pending offer means the held one ended (its event may be lost); a final of an offer no longer
-// held is late.
+// Offers carry no seq: of two, the later expiresAt is newer. Within one, pending is first and every other status is
+// final, so a final beats pending and the first final stays. A new pending offer means the held one ended (its
+// event may be lost); a final of an offer no longer held is late.
 export function keepOffer(held: Offer | null, incoming: Offer): Offer {
   if (!held) return incoming;
   if (held.id !== incoming.id)
-    return incoming.status === 'pending' || held.status !== 'pending'
-      ? incoming
-      : held;
+    return Date.parse(incoming.expiresAt) < Date.parse(held.expiresAt) ||
+      (incoming.status !== 'pending' && held.status === 'pending')
+      ? held
+      : incoming;
   return held.status === 'pending' ? incoming : held;
 }
 
@@ -42,4 +43,14 @@ export function keepNewer<T>(
   return !held || Date.parse(at(incoming)) > Date.parse(at(held))
     ? incoming
     : held;
+}
+
+// Within one ride. On an equal instant silent wins: without a new point a driver only goes from fresh to silent
+export function keepConnectivity(
+  held: DriverConnectivity | undefined,
+  incoming: DriverConnectivity,
+): DriverConnectivity {
+  return incoming.stale && held?.lastSeenAt === incoming.lastSeenAt
+    ? incoming
+    : keepNewer(held, incoming, c => c.lastSeenAt);
 }

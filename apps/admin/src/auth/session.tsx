@@ -35,15 +35,16 @@ export function SessionFeedback({ session }: { session: ReturnType<typeof useSes
 export function RequireSession() {
   const session = useSession();
   if (session.data === undefined) return <SessionFeedback session={session} />;
-  return session.data ? <Outlet /> : <Navigate to="/login" replace />;
+  // When /me answers as another staff member, a mounted page keeps the previous person's rows on screen (queries are dropped).
+  return session.data ? <Outlet key={session.data.staff.id} /> : <Navigate to="/login" replace />;
 }
 
-export type PermissionRequirement = AdminPermission | readonly AdminPermission[];
+export type PermissionRequirement = AdminPermission | readonly AdminPermission[] | { all: readonly AdminPermission[] };
 
 export function hasPermission(granted: readonly AdminPermission[] | undefined, required: PermissionRequirement) {
-  return typeof required === 'string'
-    ? granted?.includes(required) ?? false
-    : required.some((permission) => granted?.includes(permission));
+  if (typeof required === 'string') return granted?.includes(required) ?? false;
+  if ('all' in required) return required.all.every((permission) => granted?.includes(permission));
+  return required.some((permission) => granted?.includes(permission));
 }
 
 export function RequirePermission({ permission }: { permission: PermissionRequirement }) {

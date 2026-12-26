@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { vehicleTypeSchema } from './driver.schema';
 import { pointSchema } from './geo.schema';
+import { driverConnectivitySchema } from './location.schema';
 import { moneySchema } from './money.schema';
 import { offerSchema } from './offer.schema';
 
@@ -59,14 +60,39 @@ export const cancelRideSchema = z.object({ reason: cancelReasonSchema });
 export type CancelRide = z.infer<typeof cancelRideSchema>;
 
 // The reconnect snapshot (PLAN.md M5): one user may hold both roles, and the two partial uniques allow one active
-// ride on each side; offer = the caller's pending, unexpired offer as a driver. Optional only so a snapshot from
-// before M5 still parses.
+// ride on each side; offer = the caller's pending, unexpired offer as a driver. offer, held and connectivity are
+// optional only so a snapshot from an older server still parses. All of it is read from one database snapshot.
+//
+// held: each id the request named, as it stands now; null when not named, unknown, or not the caller's on that side.
+// An ended ride says how in status + version; null never means completed. Only `offer` can be accepted, whatever
+// held.offer.status says. An ended ride under `driver` carries pickup and dropoff rounded to 3 decimals, and so does
+// held.offer unless it is that same offer.
+// connectivity: the driver of the caller's active ride as a rider; null without a driver or a position from them.
+// stale is true only for a silence already announced on driver:connectivity.
+//
+// Client rules (there is no clock field). A read may be older than what the phone knows (accept and decline send no
+// offer:updated): an offer it answered, saw end or holds as a ride never comes back, nor an ended ride at a lower
+// version. Versions order a ride. Keep what the request did not name, as it may have arrived during the read. Of two
+// offers, the later expiresAt is newer. Compare connectivity only within one rideId: the newer lastSeenAt wins, and on
+// an equal one stale: true does (without a new point a driver only goes from fresh to silent).
 export const activeRidesSchema = z.object({
   rider: rideSchema.nullable(),
   driver: rideSchema.nullable(),
   offer: offerSchema.nullish(),
+  held: z
+    .object({ rider: rideSchema.nullable(), driver: rideSchema.nullable(), offer: offerSchema.nullable() })
+    .nullish(),
+  connectivity: driverConnectivitySchema.nullish(),
 });
 export type ActiveRides = z.infer<typeof activeRidesSchema>;
+
+// GET /me/active-ride: the ids the phone still holds, each at most once
+export const activeRidesQuerySchema = z.object({
+  riderRideId: z.uuid().optional(),
+  driverRideId: z.uuid().optional(),
+  offerId: z.uuid().optional(),
+});
+export type ActiveRidesQuery = z.infer<typeof activeRidesQuerySchema>;
 
 // GET /rides: the caller's finished rides on one side (rider or driver), newest first. Query strings arrive as text;
 // cursor is an opaque token the server made, and limit defaults to 20 (one page, at most 50).

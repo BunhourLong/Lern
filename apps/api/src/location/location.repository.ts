@@ -1,16 +1,26 @@
-import { DRIVER_CONNECTIVITY_EVENT, type DriverPosition, type LocationPoint, type LocationResult, type Point } from '@lern/contracts';
+import {
+  DRIVER_CONNECTIVITY_EVENT,
+  type DriverConnectivity,
+  type DriverPosition,
+  type LocationPoint,
+  type LocationResult,
+  type Point,
+} from '@lern/contracts';
 import { Injectable } from '@nestjs/common';
-import { DataSource } from 'typeorm';
+import { DataSource, type EntityManager } from 'typeorm';
 
 const ACTIVE = `('driver_assigned', 'driver_arrived', 'in_progress')`;
 
+// lastSeenAt: the row's received_at as ISO-8601 UTC, server clock
+const LAST_SEEN = `to_char(l.received_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')`;
+
 // Invariant 7: the statement that changes stale_ride_id (CTE `l`: ride_id, rider_id, received_at) also queues
-// driver:connectivity to that ride's rider. lastSeenAt is ISO-8601 UTC, server clock.
+// driver:connectivity to that ride's rider.
 const CONNECTIVITY = (stale: boolean) => `outbox AS (
   INSERT INTO outbox_events (topic, recipients, payload)
   SELECT '${DRIVER_CONNECTIVITY_EVENT}', ARRAY[l.rider_id], json_build_object(
     'rideId', l.ride_id, 'stale', ${stale},
-    'lastSeenAt', to_char(l.received_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'))::jsonb
+    'lastSeenAt', ${LAST_SEEN})::jsonb
   FROM l
 )`;
 
@@ -23,8 +33,9 @@ export class LocationRepository {
   constructor(private readonly db: DataSource) {}
 
   // One statement: verification check, future-point filter, newest-point pick, an upsert that only
-  // moves forward in recorded_at (invariant 12), trip_points sampling while a ride is in_progress, and the
-  // rider of the driver's active ride (from driver_assigned until it ends) to share the new position with.
+  // moves forward in recorded_at (invariant 12), trip_points sampling of an in_progress ride from 5 minutes
+  // before its in_progress event (the way to the pickup is not the trip; the margin covers a phone clock up to 5 minutes slow),
+  // and the rider of the driver's active ride (from driver_assigned until it ends) to share the new position with.
   // No rows back = the caller is not a verified driver.
   async record(driverId: string, points: LocationPoint[]): Promise<Recorded | undefined> {
     const rows = await this.db.query<Recorded[]>(
@@ -47,12 +58,16 @@ export class LocationRepository {
          SELECT rides.id, rides.rider_id FROM rides, me
          WHERE rides.driver_id = me.user_id AND rides.status IN ('driver_assigned', 'driver_arrived', 'in_progress')
        ), trip AS (
-         SELECT rides.id FROM rides, me WHERE rides.driver_id = me.user_id AND rides.status = 'in_progress'
+         SELECT rides.id, e.created_at FROM rides, me, ride_events e
+         WHERE rides.driver_id = me.user_id AND rides.status = 'in_progress'
+           AND e.ride_id = rides.id AND e.status = 'in_progress'
        ), sampled AS (
          -- shortcut: a batch that arrives after complete loses its tail; attribute by recorded_at if M5 shows late batches
+         -- shortcut: a start that was queued on the phone is stamped on arrival, and a clock can be over 5 minutes slow:
+         -- both lose the trip's older points; send the tap time with the step if real trips lose their beginning
          INSERT INTO trip_points (ride_id, position, recorded_at)
          SELECT trip.id, ST_SetSRID(ST_MakePoint(pts.lng, pts.lat), 4326)::geography, pts.recorded_at
-         FROM trip, pts WHERE NOT pts.future
+         FROM trip, pts WHERE NOT pts.future AND pts.recorded_at >= trip.created_at - interval '5 minutes'
          ORDER BY pts.recorded_at
          ON CONFLICT (ride_id, date_bin('10 seconds', recorded_at, timestamptz '2000-01-01Z')) DO NOTHING
        )
@@ -125,6 +140,21 @@ export class LocationRepository {
        SELECT 1`,
       [staleS],
     );
+  }
+
+  // stale needs both halves. The age, because after points resume the flag stays until the sweep clears it: stale:
+  // true with the new lastSeenAt, which the later stale: false repeats. The flag, because only a silence announced for
+  // this ride is sure to get a stale: false; one that ends before the sweep sees it sends nothing.
+  async connectivity(m: EntityManager, rideId: string, staleS: number): Promise<DriverConnectivity | null> {
+    const [row] = await m.query<DriverConnectivity[]>(
+      `SELECT r.id AS "rideId",
+              l.received_at < now() - make_interval(secs => $2) AND l.stale_ride_id IS NOT DISTINCT FROM r.id AS stale,
+              ${LAST_SEEN} AS "lastSeenAt"
+       FROM rides r JOIN driver_locations l ON l.driver_id = r.driver_id
+       WHERE r.id = $1 AND r.status IN ${ACTIVE}`,
+      [rideId, staleS],
+    );
+    return row ?? null;
   }
 
   // Available drivers with no sign of life for timeoutS: neither a point nor an availability move (going online

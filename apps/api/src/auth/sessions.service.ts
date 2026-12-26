@@ -2,6 +2,7 @@ import type { TokenPair } from '@lern/contracts';
 import { Injectable, UnauthorizedException } from '@nestjs/common';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { DataSource, type EntityManager } from 'typeorm';
+import { DeviceTokensService } from '../notifications/device-tokens.service';
 import { runIdempotentTx } from '../shared/idempotency/idempotency.interceptor';
 import { UsersService } from '../users/users.service';
 import { AccessTokenService } from './access-token.service';
@@ -22,6 +23,7 @@ export class SessionsService {
     private readonly otp: OtpService,
     private readonly users: UsersService,
     private readonly sessions: SessionsRepository,
+    private readonly devices: DeviceTokensService,
   ) {}
 
   async start(phone: string, code: string): Promise<TokenPair> {
@@ -43,6 +45,8 @@ export class SessionsService {
       const claimed = await this.sessions.claim(tx, tokenHash);
       if (claimed) return this.issue(tx, claimed.userId, claimed.familyId);
       await this.sessions.revokeFamilyIfReused(tx, tokenHash);
+      // Reused or expired: either way this sign-in is over, and so are its pushes
+      if (familyId) await this.devices.forgetSession(tx, familyId);
       return null;
     }, { commitWithoutReceipt: (result) => result === null });
     if (!pair) throw new UnauthorizedException('Invalid refresh token');
@@ -58,12 +62,28 @@ export class SessionsService {
       if (!familyId) return;
       await this.sessions.lockFamily(tx, familyId);
       await this.sessions.revokeFamily(tx, familyId);
+      await this.devices.forgetSession(tx, familyId);
     });
   }
 
   async revokeAll(tx: EntityManager, userId: string): Promise<number> {
     await this.users.lockForLogout(tx, userId);
-    return this.sessions.revokeAll(tx, userId);
+    const sessions = await this.sessions.revokeAll(tx, userId);
+    // By user, not session: registrations from before sessions were recorded go too
+    await this.devices.forgetUser(tx, userId);
+    return sessions;
+  }
+
+  // An access token outlives its sign-in by up to 15 minutes: a write that must not survive logout checks here, and
+  // holds the family lock so a logout runs wholly before or after it. Returns when the sign-in began.
+  async lockLive(tx: EntityManager, userId: string, sid: string | undefined): Promise<Date> {
+    if (sid) {
+      await this.sessions.lockFamily(tx, sid);
+      // Its own statement: a snapshot taken before the lock would miss the logout it waited behind
+      const startedAt = await this.sessions.liveStart(tx, userId, sid);
+      if (startedAt) return startedAt;
+    }
+    throw new UnauthorizedException();
   }
 
   private async issue(tx: EntityManager, userId: string, familyId: string): Promise<TokenPair> {

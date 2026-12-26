@@ -144,6 +144,7 @@ type Reply = { status: number; body?: unknown };
 type RequestInfo = {
   method: string;
   path: string;
+  query?: string; // only GET /me/active-ride takes one
   body: unknown;
   headers: Record<string, string>;
 };
@@ -154,11 +155,13 @@ function createServer(routes: Routes) {
   const calls: RequestInfo[] = [];
   const fetch = jest.fn(async (url: string, init: RequestInit = {}) => {
     const method = init.method ?? 'GET';
-    const path = url.replace(BASE_URL, '');
+    const [path, query] = url
+      .replace(BASE_URL, '')
+      .split(/(?<=^\/me\/active-ride)\?/);
     const headers = (init.headers ?? {}) as Record<string, string>;
     const body =
       typeof init.body === 'string' ? JSON.parse(init.body) : undefined;
-    const request = { method, path, body, headers };
+    const request = { method, path, query, body, headers };
     calls.push(request);
     const handler = routes[`${method} ${path}`];
     if (!handler) return response({ status: 404, body: { error: 'NOT_FOUND' } });

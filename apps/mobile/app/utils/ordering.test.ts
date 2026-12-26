@@ -1,5 +1,10 @@
 import type { Offer, Ride } from '@lern/contracts';
-import { keepNewer, keepOffer, keepRide } from './ordering';
+import {
+  keepConnectivity,
+  keepNewer,
+  keepOffer,
+  keepRide,
+} from './ordering';
 
 const ride = (
   id: string,
@@ -75,4 +80,34 @@ it('keepNewer compares ISO instants, not strings', () => {
   expect(
     keepNewer(undefined, at('2026-11-01T10:00:00.000Z'), x => x.iso),
   ).toEqual(at('2026-11-01T10:00:00.000Z'));
+});
+
+it('never lets an offer that expires earlier replace another one', () => {
+  const until = (id: string, second: number) =>
+    ({
+      ...offer(id, 'pending'),
+      expiresAt: `2026-11-01T10:00:0${second}.000Z`,
+    } as Offer);
+  expect(keepOffer(until('new', 5), until('old', 4))).toEqual(until('new', 5));
+  expect(keepOffer(until('old', 4), until('new', 5))).toEqual(until('new', 5));
+  expect(keepOffer(until('old', 4), until('new', 4))).toEqual(until('new', 4));
+});
+
+it('orders connectivity by lastSeenAt, silent winning an equal instant', () => {
+  const seen = (stale: boolean, second: number) => ({
+    rideId: 'a',
+    stale,
+    lastSeenAt: `2026-11-01T10:00:0${second}.000Z`,
+  });
+  expect(keepConnectivity(undefined, seen(false, 1))).toEqual(seen(false, 1));
+  expect(keepConnectivity(seen(false, 1), seen(true, 1))).toEqual(
+    seen(true, 1),
+  );
+  expect(keepConnectivity(seen(true, 1), seen(false, 1))).toEqual(seen(true, 1));
+  expect(keepConnectivity(seen(true, 1), seen(false, 2))).toEqual(
+    seen(false, 2),
+  );
+  expect(keepConnectivity(seen(false, 2), seen(true, 1))).toEqual(
+    seen(false, 2),
+  );
 });

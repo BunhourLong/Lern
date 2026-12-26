@@ -36,13 +36,14 @@ export class AuthGuard implements CanActivate {
     }
     if (this.reflector.getAllAndOverride<boolean>(IS_PUBLIC, targets)) return true;
 
-    const req = ctx.switchToHttp().getRequest<IncomingMessage & { user?: AuthUser }>();
+    const req = ctx.switchToHttp().getRequest<IncomingMessage & { user?: AuthUser; sid?: string }>();
     const token = BEARER.exec(req.headers.authorization ?? '')?.[1];
     if (!token) throw new UnauthorizedException();
-    const { user } = await this.tokens.verify(token).catch(() => {
+    const { user, sid } = await this.tokens.verify(token).catch(() => {
       throw new UnauthorizedException();
     });
     req.user = user;
+    req.sid = sid;
 
     const required = this.reflector.getAllAndOverride<Role[] | undefined>(ROLES, targets);
     if (required && !required.some((role) => user.roles.includes(role))) throw new ForbiddenException();

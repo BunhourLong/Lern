@@ -5,6 +5,7 @@ import request from 'supertest';
 import type { App } from 'supertest/types';
 import { DataSource } from 'typeorm';
 import { MatchingService } from '../src/matching/matching.service';
+import type { Push } from '../src/notifications/domain/push-message';
 import { NotificationsService } from '../src/notifications/notifications.service';
 import { PushProvider } from '../src/notifications/push.provider';
 import { PushQueue } from '../src/notifications/push-queue';
@@ -200,4 +201,49 @@ it('sends nothing for an offer that expired while the push waited', async () => 
     message: { ...message, tag: 'in-time', expiresAt: new Date((await dbNow()) + 5000).toISOString() },
   });
   expect(sentWithTag('in-time')).toHaveLength(1);
+});
+
+// The cancel push queued for this ride, kept off the queue so the test decides when it runs
+const heldCancel = async (rider: Actor, ride: Ride) => {
+  const held: Push[] = [];
+  const addBulk = jest.spyOn(app.get(PushQueue), 'addBulk').mockImplementation((jobs) => {
+    held.push(...jobs.map((j) => j.push));
+    return Promise.resolve();
+  });
+  await http().post(`/rides/${ride.id}/cancel`).set(rider.auth).send({ reason: 'changed_mind' }).expect(200);
+  const cancel = () => held.find((p) => p.message.tag === `ride:${ride.id}` && p.message.text.en.title === 'Ride cancelled');
+  await until(() => !!cancel());
+  addBulk.mockRestore();
+  return cancel()!;
+};
+const signOut = (a: Actor) => http().post('/auth/logout').send({ refreshToken: a.tokens.refreshToken }).expect(204);
+const recipientsOf = (rideId: string) => cancelsFor(rideId).flatMap(([tokens]) => tokens);
+
+it("never delivers a signed-out user's queued push to the phone, before or after someone else takes it", async () => {
+  const { rider, driver, ride } = await assigned();
+  const [phone, driverPhone] = [await device(rider), await device(driver)];
+  const job = await heldCancel(rider, ride);
+  await signOut(rider);
+  await app.get(NotificationsService).deliver(job);
+  // The driver's phone is the control: the held job does send
+  expect(recipientsOf(ride.id)).toEqual([driverPhone]);
+
+  const next = await signIn(app);
+  await http().put('/me/device-token').set(next.auth).send({ token: phone, platform: 'android' }).expect(204);
+  await app.get(NotificationsService).deliver(job);
+  expect(recipientsOf(ride.id)).toEqual([driverPhone, driverPhone]);
+  await app.get(NotificationsService).deliver({ recipients: [next.id], message: { ...job.message, tag: 'for-the-next-user' } });
+  expect(sentWithTag('for-the-next-user').map(([tokens]) => tokens)).toEqual([[phone]]);
+});
+
+it('does not send again to a phone that signed out before the retry', async () => {
+  const { rider, ride } = await assigned();
+  const phone = await device(rider);
+  const job = await heldCancel(rider, ride);
+  send.mockResolvedValueOnce({ invalid: [], retry: true });
+  await expect(app.get(NotificationsService).deliver(job)).rejects.toThrow('FCM asked for a retry');
+  expect(recipientsOf(ride.id)).toEqual([phone]);
+  await signOut(rider);
+  await app.get(NotificationsService).deliver(job);
+  expect(recipientsOf(ride.id)).toEqual([phone]);
 });

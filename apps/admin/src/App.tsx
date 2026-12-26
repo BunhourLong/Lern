@@ -12,6 +12,11 @@ import { AcceptInvitePage } from './invites/AcceptInvitePage';
 import { InvitesPage } from './invites/InvitesPage';
 import { AppLayout } from './layout/AppLayout';
 import { NotFoundPage } from './layout/NotFoundPage';
+import { casePermissions } from './ride-cases/api';
+import { RideDisputePage } from './ride-disputes/RideDisputePage';
+import { RideDisputesPage } from './ride-disputes/RideDisputesPage';
+import { RideFlagPage } from './ride-flags/RideFlagPage';
+import { RideFlagsPage } from './ride-flags/RideFlagsPage';
 import { RidePage } from './rides/RidePage';
 import { rolesReadPermissions } from './roles/api';
 import { RoleDetailPage } from './roles/RoleDetailPage';
@@ -80,6 +85,20 @@ export const routes: RouteObject[] = [
           children: [
             { path: '/rides', element: <OpenByIdPage key="rides" area="rides" label={strings.drivers.rideId} /> },
             { path: '/rides/:rideId', element: <RidePage /> },
+          ],
+        },
+        {
+          element: <RequirePermission permission={casePermissions['ride-flags']} />,
+          children: [
+            { path: '/ride-flags', element: <RideFlagsPage /> },
+            { path: '/ride-flags/:flagId', element: <RideFlagPage /> },
+          ],
+        },
+        {
+          element: <RequirePermission permission={casePermissions['ride-disputes']} />,
+          children: [
+            { path: '/ride-disputes', element: <RideDisputesPage /> },
+            { path: '/ride-disputes/:disputeId', element: <RideDisputePage /> },
           ],
         },
         { path: '*', element: <NotFoundPage /> },
